@@ -1,6 +1,7 @@
 pub mod animation;
 pub mod canvas;
 pub mod config;
+pub mod damage;
 pub mod kaze;
 pub mod pack;
 pub mod theme;

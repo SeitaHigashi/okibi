@@ -18,6 +18,8 @@ use wayland_client::protocol::wl_region;
 use wayland_client::protocol::wl_registry;
 use wayland_client::protocol::wl_shm;
 use wayland_client::protocol::wl_shm_pool;
+use wayland_client::protocol::wl_subcompositor;
+use wayland_client::protocol::wl_subsurface;
 use wayland_client::protocol::wl_surface;
 use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle};
 use wayland_protocols::wp::viewporter::client::wp_viewport;
@@ -30,6 +32,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 use crate::animation::Animation;
 use crate::canvas::Canvas;
 use crate::config::{self, Config};
+use crate::damage::{self, Rect};
 use crate::theme::LoadedTheme;
 use crate::wallpaper::Background;
 
@@ -108,6 +111,21 @@ struct AnimPlayback {
     done: bool,
     commits: u64,
     skips: u64,
+    damaged_px: u64,
+    damage_rects: u64,
+}
+
+/// Animated wallpaper on a desynchronised subsurface. The layer surface is committed once with `still`, so
+/// Hyprland repaints only the rectangles damaged on the child instead of the whole layer.
+struct AnimChild {
+    surface: wl_surface::WlSurface,
+    subsurface: wl_subsurface::WlSubsurface,
+    viewport: wp_viewport::WpViewport,
+    still: shm::ShmBuffer,
+    crop: Rect,
+    /// The full internal frame that deltas are applied to.
+    frame: Vec<u32>,
+    frame_index: usize,
 }
 
 enum LayerKind {
@@ -140,6 +158,7 @@ struct Layer {
     buffer_frames: Vec<i64>,
     buf_size: (i32, i32),
     frame: Option<FrameState>,
+    child: Option<AnimChild>,
 }
 
 pub struct State {
@@ -148,6 +167,7 @@ pub struct State {
     shm: Option<wl_shm::WlShm>,
     layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
     viewporter: Option<wp_viewporter::WpViewporter>,
+    subcompositor: Option<wl_subcompositor::WlSubcompositor>,
     xdg_output_mgr: Option<zxdg_output_manager_v1::ZxdgOutputManagerV1>,
     outputs: HashMap<u32, OutputState>,
     next_output_id: u32,
@@ -171,6 +191,7 @@ impl State {
             shm: None,
             layer_shell: None,
             viewporter: None,
+            subcompositor: None,
             xdg_output_mgr: None,
             outputs: HashMap::new(),
             next_output_id: 1,
@@ -198,12 +219,22 @@ impl State {
     }
 
     fn destroy_layer(&mut self, key: u64) {
-        if let Some(layer) = self.layers.remove(&key) {
+        if let Some(mut layer) = self.layers.remove(&key) {
+            if let Some(child) = layer.child.take() {
+                self.destroy_child(child);
+            }
             layer.layer_surface.destroy();
             layer.viewport.destroy();
             layer.surface.destroy();
             self.retired_buffers.extend(layer.buffers);
         }
+    }
+
+    fn destroy_child(&mut self, child: AnimChild) {
+        child.subsurface.destroy();
+        child.viewport.destroy();
+        child.surface.destroy();
+        self.retired_buffers.push(child.still);
     }
 
     fn teardown_output_layers(&mut self, output_id: u32) {
@@ -423,6 +454,7 @@ impl State {
             buffer_frames: Vec::new(),
             buf_size: (0, 0),
             frame: None,
+            child: None,
         };
         self.layers.insert(key, layer);
         surface.commit();
@@ -586,6 +618,12 @@ impl State {
             anim.first.clone()
         };
         self.outputs.get_mut(&output_id).ok_or("missing output")?.background = Some(background);
+        let crop =
+            fast_size.and_then(|_| damage::cover_crop(anim_w as usize, anim_h as usize, lw as usize, lh as usize));
+        if let (Some(crop), true) = (crop, self.subcompositor.is_some()) {
+            self.attach_animation_child(key, output_id, lw, lh, crop, anim)?;
+            return Ok(());
+        }
         let (surface, buffer, viewport) = {
             let layer = self.layers.get_mut(&key).ok_or("missing layer")?;
             let Some(idx) = layer.buffers.iter().position(|b| b.is_free()) else {
@@ -617,17 +655,108 @@ impl State {
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, anim_w, anim_h);
         surface.commit();
+        self.start_playback(key, output_id, anim);
+        Ok(())
+    }
+
+    fn start_playback(&mut self, key: u64, output_id: u32, anim: Arc<Animation>) {
         if let Some(l) = self.layers.get_mut(&key) {
             l.needs_attach = false;
         }
         if let Some(o) = self.outputs.get_mut(&output_id) {
-            o.animation =
-                Some(AnimPlayback { anim, start: Instant::now(), shown: 0, done: false, commits: 0, skips: 0 });
+            o.animation = Some(AnimPlayback {
+                anim,
+                start: Instant::now(),
+                shown: 0,
+                done: false,
+                commits: 0,
+                skips: 0,
+                damaged_px: 0,
+                damage_rects: 0,
+            });
         }
         unsafe {
             libc::malloc_trim(0);
         }
+    }
+
+    fn attach_animation_child(
+        &mut self,
+        key: u64,
+        output_id: u32,
+        lw: u32,
+        lh: u32,
+        crop: Rect,
+        anim: Arc<Animation>,
+    ) -> Result<(), String> {
+        let compositor = self.compositor.as_ref().ok_or("missing wl_compositor")?;
+        let subcompositor = self.subcompositor.as_ref().ok_or("missing wl_subcompositor")?;
+        let viewporter = self.viewporter.as_ref().ok_or("missing wp_viewporter")?;
+        let shm = self.shm.as_ref().ok_or("missing wl_shm")?;
+        let (w, h) = (crop.w as i32, crop.h as i32);
+        let mut still = shm::create_buffer(shm, &self.qh, w, h, wl_shm::Format::Xrgb8888)?;
+        let mut moving = shm::create_buffer(shm, &self.qh, w, h, wl_shm::Format::Xrgb8888)?;
+        let first = &anim.first.pixels;
+        damage::copy_changed(first, anim.width as usize, crop, still.pixels_mut());
+        damage::copy_changed(first, anim.width as usize, crop, moving.pixels_mut());
+
+        let layer = self.layers.get_mut(&key).ok_or("missing layer")?;
+        let old = layer.child.take();
+        let surface = compositor.create_surface(&self.qh, ());
+        let region = compositor.create_region(&self.qh, ());
+        surface.set_input_region(Some(&region));
+        region.destroy();
+        let subsurface = subcompositor.get_subsurface(&surface, &layer.surface, &self.qh, ());
+        subsurface.set_desync();
+        let viewport = viewporter.get_viewport(&surface, &self.qh, ());
+        viewport.set_destination(lw as i32, lh as i32);
+        moving.mark_busy();
+        surface.attach(Some(&moving.buffer), 0, 0);
+        surface.damage_buffer(0, 0, w, h);
+        surface.commit();
+
+        // Committing the parent adds the child and is the only time the layer itself changes.
+        layer.viewport.set_destination(lw as i32, lh as i32);
+        still.mark_busy();
+        layer.surface.attach(Some(&still.buffer), 0, 0);
+        layer.surface.damage_buffer(0, 0, w, h);
+        layer.surface.commit();
+
+        self.retired_buffers.extend(std::mem::replace(&mut layer.buffers, vec![moving]));
+        layer.buf_size = (w, h);
+        // to_vec: deltas need a writable full frame of their own; `first` stays shared with the animation.
+        layer.child =
+            Some(AnimChild { surface, subsurface, viewport, still, crop, frame: first.to_vec(), frame_index: 0 });
+        if let Some(old) = old {
+            self.destroy_child(old);
+        }
+        self.start_playback(key, output_id, anim);
         Ok(())
+    }
+
+    /// Returns the damaged pixel and rectangle counts, or None if the buffer is still held by the compositor.
+    fn render_child_frame(&mut self, key: u64, anim: &Animation, target: usize) -> Result<Option<(u64, u64)>, String> {
+        let decomp = self.anim_decomp.as_mut().ok_or("missing zstd decompressor")?;
+        let Some(layer) = self.layers.get_mut(&key) else { return Ok(None) };
+        let (Some(child), Some(buffer)) = (layer.child.as_mut(), layer.buffers.first_mut()) else {
+            return Ok(None);
+        };
+        if !buffer.is_free() {
+            return Ok(None);
+        }
+        let current = Some(child.frame_index);
+        child.frame_index = anim.bring_to_reuse(&mut child.frame, current, target, &mut self.anim_scratch, decomp)?;
+        let rects = damage::copy_changed(&child.frame, anim.width as usize, child.crop, buffer.pixels_mut());
+        if rects.is_empty() {
+            return Ok(Some((0, 0)));
+        }
+        buffer.mark_busy();
+        child.surface.attach(Some(&buffer.buffer), 0, 0);
+        for r in &rects {
+            child.surface.damage_buffer(r.x as i32, r.y as i32, r.w as i32, r.h as i32);
+        }
+        child.surface.commit();
+        Ok(Some((rects.iter().map(|r| (r.w * r.h) as u64).sum(), rects.len() as u64)))
     }
 
     fn has_active_animation(&self) -> bool {
@@ -746,6 +875,16 @@ impl State {
     }
 
     fn render_animation_frame(&mut self, key: u64, anim: &Animation, target: usize) -> Result<bool, String> {
+        if self.layers.get(&key).is_some_and(|l| l.child.is_some()) {
+            let Some((px, rects)) = self.render_child_frame(key, anim, target)? else { return Ok(false) };
+            if let Some(o) = self.outputs.values_mut().find(|o| o.bg_key == Some(key)) {
+                if let Some(p) = &mut o.animation {
+                    p.damaged_px += px;
+                    p.damage_rects += rects;
+                }
+            }
+            return Ok(true);
+        }
         let (surface, buffer, px_w, px_h) = {
             let Some(layer) = self.layers.get_mut(&key) else {
                 return Ok(false);
@@ -961,6 +1100,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     state.layer_shell =
                         Some(registry.bind::<zwlr_layer_shell_v1::ZwlrLayerShellV1, _, _>(name, v, qh, ()));
                 }
+                "wl_subcompositor" => {
+                    state.subcompositor =
+                        Some(registry.bind::<wl_subcompositor::WlSubcompositor, _, _>(name, 1, qh, ()));
+                }
                 "wp_viewporter" => {
                     state.viewporter = Some(registry.bind::<wp_viewporter::WpViewporter, _, _>(name, 1, qh, ()));
                 }
@@ -1127,6 +1270,8 @@ delegate_noop!(State: ignore wl_surface::WlSurface);
 delegate_noop!(State: ignore wl_shm::WlShm);
 delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore wl_region::WlRegion);
+delegate_noop!(State: ignore wl_subcompositor::WlSubcompositor);
+delegate_noop!(State: ignore wl_subsurface::WlSubsurface);
 delegate_noop!(State: ignore wp_viewporter::WpViewporter);
 delegate_noop!(State: ignore wp_viewport::WpViewport);
 delegate_noop!(State: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
@@ -1200,6 +1345,12 @@ pub fn run_app(pack_override: Option<String>) -> Result<(), String> {
         for o in state.outputs.values() {
             if let Some(p) = &o.animation {
                 eprintln!("animation: committed {} frames, skipped {}", p.commits, p.skips);
+                let n = p.commits.max(1);
+                eprintln!(
+                    "animation: subsurface damage per frame: {} px in {} rects",
+                    p.damaged_px / n,
+                    p.damage_rects / n
+                );
             }
         }
     }
