@@ -1,4 +1,6 @@
-//! Helpers for the animated wallpaper subsurface: exact cover cropping and changed-rectangle tracking.
+//! Helpers for the animated wallpaper subsurface: exact cover cropping and changed rectangles per frame step.
+
+use crate::animation::Animation;
 
 /// Tile edge used to group changed pixels.
 const TILE: usize = 16;
@@ -77,9 +79,55 @@ pub fn copy_changed(src: &[u32], src_w: usize, crop: Rect, dst: &mut [u32]) -> V
     done
 }
 
+/// Merges the pair whose bounding box adds the least area until at most `max` rectangles remain.
+pub fn limit(rects: &mut Vec<Rect>, max: usize) {
+    let area = |r: Rect| (r.w * r.h) as i64;
+    let union = |a: Rect, b: Rect| {
+        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+        Rect { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
+    };
+    while rects.len() > max.max(1) {
+        let (mut best, mut cost) = ((0, 1), i64::MAX);
+        for i in 0..rects.len() {
+            for j in i + 1..rects.len() {
+                let added = area(union(rects[i], rects[j])) - area(rects[i]) - area(rects[j]);
+                if added < cost {
+                    (best, cost) = ((i, j), added);
+                }
+            }
+        }
+        let other = rects.swap_remove(best.1);
+        rects[best.0] = union(rects[best.0], other);
+    }
+}
+
+/// Damage for every frame step, computed once: element `i` is the change from frame `i - 1` to `i`
+/// (element 0: from the last frame back to the first), in `crop` coordinates.
+pub fn step_rects(anim: &Animation, crop: Rect, max: usize) -> Result<Vec<Vec<Rect>>, String> {
+    let width = anim.width as usize;
+    // to_vec: deltas need a writable frame; `first` stays shared with the animation.
+    let mut frame = anim.first.pixels.to_vec();
+    let mut shown = vec![0; crop.w * crop.h];
+    copy_changed(&frame, width, crop, &mut shown);
+    let mut scratch = Vec::new();
+    let mut decomp = zstd::bulk::Decompressor::new().map_err(|e| format!("zstd: {e}"))?;
+    let mut steps = vec![Vec::new(); anim.frame_count()];
+    for (i, step) in steps.iter_mut().enumerate().skip(1) {
+        anim.bring_to_reuse(&mut frame, Some(i - 1), i, &mut scratch, &mut decomp)?;
+        *step = copy_changed(&frame, width, crop, &mut shown);
+        limit(step, max);
+    }
+    steps[0] = copy_changed(&anim.first.pixels, width, crop, &mut shown);
+    limit(&mut steps[0], max);
+    Ok(steps)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::animation::{prepare_program, ProgramWallpaper};
+    use crate::kaze::Program;
+    use crate::pack::Fit;
 
     #[test]
     fn crop_is_exact_or_refused() {
@@ -87,6 +135,41 @@ mod tests {
         assert_eq!(cover_crop(1152, 720, 1920, 1200), Some(Rect { x: 0, y: 0, w: 1152, h: 720 }));
         assert_eq!(cover_crop(1152, 720, 1366, 768), None);
         assert_eq!(cover_crop(0, 720, 1920, 1080), None);
+    }
+
+    #[test]
+    fn limit_keeps_coverage() {
+        let r = |x, y| Rect { x, y, w: 2, h: 2 };
+        let start = [r(0, 0), r(3, 0), r(40, 40), r(43, 40), r(0, 80)];
+        let mut rects = start.to_vec();
+        limit(&mut rects, 3);
+        assert_eq!(rects.len(), 3);
+        for a in start {
+            assert!(rects.iter().any(|b| a.x >= b.x && a.y >= b.y && a.x + 2 <= b.x + b.w && a.y + 2 <= b.y + b.h));
+        }
+        assert!(rects.contains(&Rect { x: 0, y: 0, w: 5, h: 2 }));
+    }
+
+    #[test]
+    fn steps_cover_the_loop_seam() {
+        // one bright pixel moves right over three frames of a 64x1 wallpaper
+        let src = "fn frame(t, w, h) {\n clear(0, 0, 0, 1)\n plot(round(t * 10) * 20, 0, 1, 0, 0, 1)\n}\n";
+        let wp = ProgramWallpaper {
+            program: Program::compile(src, "wall.kaze", &[], &[]).unwrap(),
+            source: src.to_string(),
+            size: Some([64, 1]),
+            fps: 10,
+            frames: 3,
+            max_steps: 100_000,
+            params: Vec::new(),
+        };
+        let anim = prepare_program(&wp, &[], 64, 1, Fit::Cover, [0, 0, 0, 255]).unwrap();
+        let steps = step_rects(&anim, Rect { x: 0, y: 0, w: 64, h: 1 }, usize::MAX).unwrap();
+        let hit = |step: usize, x: usize| steps[step].iter().any(|r| x >= r.x && x < r.x + r.w);
+        assert!(hit(1, 0) && hit(1, 20) && !hit(1, 40));
+        assert!(hit(2, 20) && hit(2, 40) && !hit(2, 0));
+        // element 0 is the wrap from the last frame back to the first
+        assert!(hit(0, 40) && hit(0, 0) && !hit(0, 20));
     }
 
     #[test]

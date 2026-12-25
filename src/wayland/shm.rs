@@ -9,6 +9,7 @@ use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_shm::{Format, WlShm};
 use wayland_client::QueueHandle;
 
+use crate::damage::Rect;
 use crate::wayland::{BufferUData, State};
 
 /// A wl_shm buffer with its mmap'd memory. Released buffers are recycled by the layer.
@@ -69,6 +70,22 @@ pub fn create_buffer(
     height: i32,
     format: Format,
 ) -> Result<ShmBuffer, String> {
+    let whole = Rect { x: 0, y: 0, w: width.max(0) as usize, h: height.max(0) as usize };
+    create_view_buffer(shm, qh, width, height, whole, format)
+}
+
+/// Like `create_buffer`, but the wl_buffer shows only `view` of the `width x height` memory.
+pub fn create_view_buffer(
+    shm: &WlShm,
+    qh: &QueueHandle<State>,
+    width: i32,
+    height: i32,
+    view: Rect,
+    format: Format,
+) -> Result<ShmBuffer, String> {
+    if view.x + view.w > width.max(0) as usize || view.y + view.h > height.max(0) as usize {
+        return Err(format!("buffer view {view:?} outside {width}x{height}"));
+    }
     if width <= 0 || height <= 0 {
         return Err(format!("invalid buffer size {width}x{height}"));
     }
@@ -93,7 +110,10 @@ pub fn create_buffer(
     let file = unsafe { File::from_raw_fd(fd) };
     let pool = shm.create_pool(file.as_fd(), len as i32, qh, ());
     let free = Arc::new(AtomicBool::new(true));
-    let buffer = pool.create_buffer(0, width, height, stride, format, qh, BufferUData { free: free.clone() });
+    let offset = view.y as i32 * stride + view.x as i32 * 4;
+    // clone: the proxy's user data and ShmBuffer share the release flag.
+    let user_data = BufferUData { free: free.clone() };
+    let buffer = pool.create_buffer(offset, view.w as i32, view.h as i32, stride, format, qh, user_data);
     pool.destroy();
     Ok(ShmBuffer { buffer, width, height, stride, ptr: ptr as *mut u8, len, free, _file: file })
 }

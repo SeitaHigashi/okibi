@@ -122,9 +122,8 @@ struct AnimChild {
     subsurface: wl_subsurface::WlSubsurface,
     viewport: wp_viewport::WpViewport,
     still: shm::ShmBuffer,
-    crop: Rect,
-    /// The full internal frame that deltas are applied to.
-    frame: Vec<u32>,
+    /// Damage per frame step, see `damage::step_rects`.
+    steps: Vec<Vec<Rect>>,
     frame_index: usize,
 }
 
@@ -694,11 +693,15 @@ impl State {
         let viewporter = self.viewporter.as_ref().ok_or("missing wp_viewporter")?;
         let shm = self.shm.as_ref().ok_or("missing wl_shm")?;
         let (w, h) = (crop.w as i32, crop.h as i32);
-        let mut still = shm::create_buffer(shm, &self.qh, w, h, wl_shm::Format::Xrgb8888)?;
-        let mut moving = shm::create_buffer(shm, &self.qh, w, h, wl_shm::Format::Xrgb8888)?;
-        let first = &anim.first.pixels;
-        damage::copy_changed(first, anim.width as usize, crop, still.pixels_mut());
-        damage::copy_changed(first, anim.width as usize, crop, moving.pixels_mut());
+        // Both buffers hold the full frame and show only the crop, so deltas apply straight into them.
+        let (fw, fh) = (anim.width as i32, anim.height as i32);
+        let mut still = shm::create_view_buffer(shm, &self.qh, fw, fh, crop, wl_shm::Format::Xrgb8888)?;
+        let mut moving = shm::create_view_buffer(shm, &self.qh, fw, fh, crop, wl_shm::Format::Xrgb8888)?;
+        still.write_pixels(&anim.first.pixels);
+        moving.write_pixels(&anim.first.pixels);
+        // Prototype knob to compare rectangle limits; 8 kept compositor CPU at the full-damage level.
+        let max = std::env::var("TOKIWA_MAX_RECTS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
+        let steps = damage::step_rects(&anim, crop, max)?;
 
         let layer = self.layers.get_mut(&key).ok_or("missing layer")?;
         let old = layer.child.take();
@@ -724,9 +727,7 @@ impl State {
 
         self.retired_buffers.extend(std::mem::replace(&mut layer.buffers, vec![moving]));
         layer.buf_size = (w, h);
-        // to_vec: deltas need a writable full frame of their own; `first` stays shared with the animation.
-        layer.child =
-            Some(AnimChild { surface, subsurface, viewport, still, crop, frame: first.to_vec(), frame_index: 0 });
+        layer.child = Some(AnimChild { surface, subsurface, viewport, still, steps, frame_index: 0 });
         if let Some(old) = old {
             self.destroy_child(old);
         }
@@ -744,9 +745,19 @@ impl State {
         if !buffer.is_free() {
             return Ok(None);
         }
-        let current = Some(child.frame_index);
-        child.frame_index = anim.bring_to_reuse(&mut child.frame, current, target, &mut self.anim_scratch, decomp)?;
-        let rects = damage::copy_changed(&child.frame, anim.width as usize, child.crop, buffer.pixels_mut());
+        let mut step = child.frame_index;
+        child.frame_index =
+            anim.bring_to_reuse(buffer.pixels_mut(), Some(step), target, &mut self.anim_scratch, decomp)?;
+        // Every step passed, including the wrap back to frame 0, so skipped frames are covered.
+        let mut rects: Vec<Rect> = Vec::new();
+        while step != child.frame_index {
+            step = (step + 1) % child.steps.len();
+            rects.extend_from_slice(&child.steps[step]);
+        }
+        // After a long stall the steps add up to thousands of rectangles; one full damage is cheaper.
+        if rects.len() > 256 {
+            rects = vec![Rect { x: 0, y: 0, w: buffer.width as usize, h: buffer.height as usize }];
+        }
         if rects.is_empty() {
             return Ok(Some((0, 0)));
         }
