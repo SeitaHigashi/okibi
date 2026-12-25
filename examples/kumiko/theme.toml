@@ -1,0 +1,37 @@
+format = 1
+name = "kumiko"
+version = "1.0"
+
+[wallpaper]
+file = "wallpaper.png"
+fit = "cover"
+backdrop = "#101014"
+
+[[texture]]
+name = "glow"
+file = "textures/glow.png"
+
+[[effect]]
+name = "lantern"
+source = "effects/lantern.kaze"
+anchor = "bottom-right"
+margin = [48, 48]
+size = [480, 270]
+scale = 0.5
+fps = 15
+max_steps = 4000000
+
+[effect.params]
+speed = 0.5
+
+[[effect]]
+name = "pulse"
+source = "effects/pulse.kaze"
+anchor = "top-left"
+margin = [32, 32]
+size = [256, 128]
+scale = 0.5
+fps = 15
+
+[effect.params]
+speed = 0.5

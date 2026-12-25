@@ -1,0 +1,26 @@
+[package]
+name = "tokiwa"
+version = "0.1.0"
+edition = "2021"
+description = "Wallpaper and small animated effects for Hyprland"
+publish = false
+
+[dependencies]
+calloop = "0.13"
+calloop-wayland-source = "0.3"
+fast_image_resize = "5"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+smithay-client-toolkit = "0.19"
+tar = "0.4"
+toml = "0.8"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+zstd = "0.13"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

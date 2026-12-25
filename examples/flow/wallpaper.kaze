@@ -1,0 +1,32 @@
+// flow.kaze — kaze だけで描く、静かな格子とゆっくり回る光
+const TAU = 6.2831853
+const DURATION = 10.0
+
+fn frame(t, w, h) {
+    clear(0.035, 0.045, 0.075, 1)
+
+    // 静かな組子風の格子（毎フレーム同じなので差分は動かない）
+    let nx = 12
+    for i in 1..nx {
+        let x = i * w / nx
+        line(x, 0, x, h, 2.0, 0.16, 0.20, 0.28, 0.35)
+    }
+    let ny = 7
+    for j in 1..ny {
+        let y = j * h / ny
+        line(0, y, w, y, 2.0, 0.16, 0.20, 0.28, 0.35)
+    }
+
+    // ゆっくり周回する 3 つの灯り
+    let ph = t * TAU / DURATION
+    for k in 0..3 {
+        let ang = ph + k * TAU / 3.0
+        let cx = w * 0.5 + cos(ang) * w * 0.33
+        let cy = h * 0.5 + sin(ang * 2.0) * h * 0.26
+        let pulse = 0.88 + 0.12 * sin(ph * 2.0 + k)
+        let r = h * 0.13 * pulse
+        disc(cx, cy, r, 1.0, 0.72, 0.35, 0.07)
+        disc(cx, cy, r * 0.68, 1.0, 0.72, 0.35, 0.10)
+        disc(cx, cy, r * 0.38, 1.0, 0.80, 0.48, 0.18)
+    }
+}

@@ -1,0 +1,12 @@
+format = 1
+name = "flow"
+version = "1.0"
+
+[wallpaper]
+program = "wallpaper.kaze"
+size = [480, 270]
+fit = "cover"
+backdrop = "#101014"
+fps = 30
+duration = 10
+max_steps = 16000000

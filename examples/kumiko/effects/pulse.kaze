@@ -1,0 +1,12 @@
+// pulse.kaze — テクスチャの光がゆっくり脈打つ
+fn frame(t, w, h) {
+    clear(0, 0, 0, 0)
+    let speed = param("speed")
+    let cx = w * 0.5
+    let cy = h * 0.5
+    let rad = min(w, h) * 0.42 * (0.85 + 0.15 * sin(t * speed * 2.0))
+    let glow = tex_r("glow", 0.5, 0.5)
+    disc(cx, cy, rad, 1.0, 0.78, 0.45, 0.55 * glow)
+    let a = tex_a("glow", 0.5 + 0.25 * cos(t * speed), 0.5)
+    line(0, h * 0.5, w, h * 0.5, 1.5, 1.0, 0.85, 0.6, a * 0.5)
+}

@@ -1,0 +1,15 @@
+// lantern.kaze — ゆっくり流れる光の帯
+fn frame(t, w, h) {
+    clear(0, 0, 0, 0)
+    let tx = t * 0.05
+    let ty = t * 0.02
+    for y in 0..h {
+        let v3 = y / h * 3
+        for x in 0..w {
+            let u3 = x / w * 3
+            let n = fbm2(u3 + tx, v3 - ty, 3)
+            let glow = smoothstep(0.55, 0.9, n)
+            plot(x, y, 1.0, 0.72, 0.35, glow * 0.45)
+        }
+    }
+}
