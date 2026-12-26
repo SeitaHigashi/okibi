@@ -1,70 +1,72 @@
-# Okibi（熾火）設計書
+# Okibi (熾火) design document
 
-Hyprland の壁紙（静止画）と、その上に重ねる小さいエフェクトを描く Wayland ネイティブアプリ。設計の日付: 2026-12-25。
+[日本語](design_jp.md)
 
-## 1. 目的と範囲
+A native Wayland app that draws the Hyprland wallpaper (a still image) and small effects layered on top of it. Design date: 2026-12-25.
 
-- 1 つの Rust バイナリが、全画面の壁紙と小さな矩形のエフェクトの両方を描く。壁紙だけなら awww-daemon の置き換えになる。
-- 壁紙・エフェクト・テクスチャ・設定は、zstd で圧縮した 1 ファイルのパック（`.okb`）で受け取る。展開はメモリ上で行い、ディスクには書かない。
-- エフェクトは独自言語 kaze で書く。コンパイルしてバイトコードを実行する。
-- 対象は Wayland の wlr-layer-shell（Hyprland 0.57 で確認）。x86_64 Linux。GPU は使わず、wl_shm のソフトウェア描画。
-- 壁紙のアニメーションは kaze の壁紙プログラム（`[wallpaper] program = ...`）で書く。内部解像度のフレームを事前に差分キャッシュし、再生時は差分適用と commit だけを行う（awww の動画再生より低電力）。アニメーション WebP/GIF のデコーダは入れない。
+## 1. Goals and scope
 
-やらないこと（v1）: 入力の受け取り、バーなど他の UI、X11、壁紙のスライドショー、小数の出力スケール、GPU レンダリング。動画壁紙（mp4 など）も対象外。
+- A single Rust binary draws both the full-screen wallpaper and the small rectangular effects. For the wallpaper alone, it is a replacement for awww-daemon.
+- The wallpaper, effects, textures and settings come in a single zstd-compressed pack file (`.okb`). It is unpacked in memory and never written to disk.
+- Effects are written in kaze, a custom language. It is compiled and run as bytecode.
+- The target is Wayland's wlr-layer-shell (checked on Hyprland 0.57), on x86_64 Linux. No GPU; software rendering into wl_shm.
+- Animated wallpapers are written as kaze wallpaper programs (`[wallpaper] program = ...`). Frames at the internal resolution are delta-cached in advance, and playback only applies deltas and commits (lower power than awww's animation playback). There is no decoder for animated WebP/GIF.
 
-## 2. 全体像
+Out of scope (v1): receiving input, other UI such as bars, X11, wallpaper slideshows, fractional output scales, GPU rendering. Video wallpapers (mp4, etc.) are also out of scope.
+
+## 2. Overview
 
 ~~~text
-             .okb (tar + zstd)                  Wayland
-   +----------------------------+        +----------------------------+
-   | theme.toml                 |        | wl_compositor, wl_shm      |
-   | wallpaper.webp             |--読む->| zwlr_layer_shell_v1        |
-   | effects/*.kaze             | 検証   | wl_output, xdg-output      |
-   | textures/*.png             | 実行   | wp_viewporter              |
-   +----------------------------+        |                            |
-                                         | background: okibi-bg      |
-                                         | bottom:     okibi-fx-<名> |
-                                         +----------------------------+
+             .okb (tar + zstd)                   Wayland
+   +----------------------------+          +-----------------------------+
+   | theme.toml                 |          | wl_compositor, wl_shm       |
+   | wallpaper.webp             |--read--->| zwlr_layer_shell_v1         |
+   | effects/*.kaze             | validate | wl_output, xdg-output       |
+   | textures/*.png             | run      | wp_viewporter               |
+   +----------------------------+          |                             |
+                                           | background: okibi-bg        |
+                                           | bottom:     okibi-fx-<name> |
+                                           +-----------------------------+
 ~~~
 
-- 1 プロセス・1 スレッド。Wayland のイベントとタイマーを calloop で回す（smithay-client-toolkit の calloop 連携）。
-- 起動時: パックを読んで検証 → 壁紙を復号して出力ごとに拡縮 → 出力ごとにレイヤーを作る → 壁紙を 1 回 commit。
-- 静止画の壁紙は出力やテーマが変わるまで触らない。kaze 壁紙プログラムは初回に内部解像度のフレーム列を生成してデルタをディスクキャッシュし（`~/.cache/okibi/wall-v1-*.bin`）、専用タイマーでフレームごとに差分だけをバッファへ適用して commit する。cover では内部解像度の shm バッファを wp_viewporter で出力全体へ拡大し、CPU もメモリも転送量も小さくする。
-- エフェクトはタイマー（最大 15fps）で描いて commit する。
-- 終了: SIGTERM / SIGINT。SIGUSR1 でパックと設定を読み直す。
+- One process, one thread. Wayland events and timers run on calloop (smithay-client-toolkit's calloop integration).
+- Startup: read and validate the pack → decode the wallpaper and scale it for each output → create layers for each output → commit the wallpaper once.
+- A still wallpaper is not touched until an output or the theme changes. For a kaze wallpaper program, the first run generates the frame sequence at the internal resolution and caches the deltas on disk (`~/.cache/okibi/wall-v1-*.bin`); a dedicated timer then applies only the delta to the buffer for each frame and commits. With cover, the shm buffer at the internal resolution is scaled up to the whole output by wp_viewporter, which keeps CPU, memory and transfer small.
+- Effects are drawn and committed on a timer (up to 15 fps).
+- Exit: SIGTERM / SIGINT. SIGUSR1 reloads the pack and the config.
 
-## 3. Wayland レイヤー
+## 3. Wayland layers
 
-| 役割 | layer | namespace | 大きさ | バッファ | commit する時 |
+| Role | layer | namespace | Size | Buffer | When it commits |
 | --- | --- | --- | --- | --- | --- |
-| 壁紙（静止画） | background | `okibi-bg` | 4 辺 anchor、size 0（configure された大きさ＝出力全体） | XRGB8888 | 起動、出力の変更、テーマの変更 |
-| 壁紙（kaze プログラム） | background | `okibi-bg` | 同上（cover は内部解像度バッファを viewporter で拡大） | XRGB8888（1 枚） | フレームごと（デルタ適用） |
-| エフェクト | bottom | `okibi-fx-<name>` | anchor 1〜2 方向 + margin、大きさは theme.toml の logical px | ARGB8888 premultiplied | fps ごと |
+| Wallpaper (still) | background | `okibi-bg` | Anchored on 4 sides, size 0 (the configured size = the whole output) | XRGB8888 | Startup, output change, theme change |
+| Wallpaper (kaze program) | background | `okibi-bg` | Same (for cover, an internal-resolution buffer scaled up by the viewporter) | XRGB8888 (one buffer) | Every frame (delta applied) |
+| Effect | bottom | `okibi-fx-<name>` | Anchored in 1 or 2 directions + margin; size is the logical px in theme.toml | ARGB8888 premultiplied | Per fps |
 
-決めごと:
+Rules:
 
-- `exclusive_zone = -1`（他の排他領域を無視して出力の端から測る）。バーと重ねたくない位置は margin でずらす。
-- keyboard_interactivity = None。wl_surface の input region は空にして、クリックを下へ通す。
-- 1 レイヤーにつき shm バッファは 2 枚。wl_buffer.release で返却。空きが無ければそのフレームは捨てる（キューは貯めない）。
-- 例外: kaze 壁紙プログラムのレイヤーは shm バッファを 1 枚だけ持つ（Hyprland では次フレームまでに release が返ることを実機で確認済み。返らなければそのフレームを捨てる）。
-- kaze 壁紙プログラムで `size` があり `fit = cover` のときは、バッファを内部解像度のまま置き、wp_viewporter の source 矩形で中央クロップして logical サイズへ拡大する。それ以外は出力画素サイズへ拡縮したフレームを準備する。
-- commit のたびに `damage_buffer` でレイヤー矩形全体を指定する。
-- 出力のスケールは wl_output の整数倍のみ。バッファ = logical × scale × エフェクトの scale。バッファの画素数が logical と違う時は wp_viewporter で宛先の大きさ（logical）を指定する（scale < 1 の内部解像度を下げるのに使う。小数スケール対応もこれで v2 に回す）。
-- 出力ごとに surface を一式持つ。出力の名前は xdg-output の name（例 DP-1）で、config の出力別上書きに使う。
+- `exclusive_zone = -1` (measure from the edge of the output, ignoring other exclusive zones). Use margin to move away from places that should not overlap a bar.
+- keyboard_interactivity = None. The wl_surface input region is empty, so clicks pass through.
+- Two shm buffers per layer, returned by wl_buffer.release. If none is free, that frame is dropped (no queue builds up).
+- Exception: a kaze wallpaper program's layer has only one shm buffer (confirmed on a real machine that Hyprland returns release before the next frame; if it is not returned, that frame is dropped).
+- When a kaze wallpaper program has `size` and `fit = cover`, the buffer stays at the internal resolution, and wp_viewporter crops around the center with its source rectangle and scales up to the logical size. Otherwise, frames scaled to the output's pixel size are prepared.
+- Every commit specifies the whole layer rectangle with `damage_buffer`.
+- Only integer wl_output scales are supported. Buffer = logical × scale × the effect's scale. When the buffer's pixel size differs from the logical size, wp_viewporter sets the destination size (logical). This is used to lower the internal resolution with scale < 1; fractional scale support is also left to v2 on this basis.
+- Each output has its own set of surfaces. The output name is the xdg-output name (e.g. DP-1) and is used for per-output overrides in the config.
 
-理由:
+Reasons:
 
-- Hyprland 0.57 は、レイヤーの commit ごとにそのレイヤーの矩形全体を damage にする（`CLayerSurface::onCommit`）。部分 damage を細かく送っても減らない。だから動く部分は小さいレイヤーに閉じ込める。480×270 は 1920×1080 の 1/16。
-- エフェクトのレイヤー自身には透明な 1 画素を logical サイズへ広げて 1 回だけ commit し、動く絵はその子の desync subsurface に描く。wl_subcompositor が無ければレイヤーに直接描く。
-- エフェクトを壁紙と同じ background に置くと、同じレイヤーの中の重なり順が読みにくい。bottom に分ければ常に壁紙の上、タイル窓の下になる。
-- レイヤーに `blur` の layerrule を付けない（付いていたら外す）。
+- Hyprland 0.57 damages the layer's whole rectangle on every commit to that layer (`CLayerSurface::onCommit`). Sending fine-grained partial damage does not reduce it. So moving parts are confined to small layers. 480×270 is 1/16 of 1920×1080.
+- The effect layer itself commits a single transparent pixel, stretched to the logical size, only once; the moving picture is drawn on its child desync subsurface. If wl_subcompositor is not available, it draws directly on the layer.
+- Putting effects on the same background layer as the wallpaper makes the stacking order within that layer hard to predict. Separating them into bottom keeps them always above the wallpaper and below tiled windows.
+- Do not apply a `blur` layerrule to the layers (remove it if there is one).
 
-## 4. パック `.okb`
+## 4. The `.okb` pack
 
-- 中身は POSIX tar を zstd（既定レベル 19）で圧縮した 1 ファイル。拡張子は `.okb`。
-- 壁紙はすでに圧縮された形式（webp / png / jpeg）、テクスチャは png、エフェクトのソースは zstd の中で圧縮される。使う側が手で展開することはない。
+- A single file: a POSIX tar compressed with zstd (default level 19). The extension is `.okb`.
+- The wallpaper is already in a compressed format (webp / png / jpeg), textures are png, and effect sources are compressed inside zstd. Users never unpack anything by hand.
 
-### 4.1 中身
+### 4.1 Contents
 
 ~~~text
 theme.toml
@@ -83,7 +85,7 @@ version = "1.0"
 [wallpaper]
 file = "wallpaper.webp"
 fit = "cover"              # cover | contain | center | tile
-backdrop = "#101014"       # contain / center の余白の色
+backdrop = "#101014"       # margin color for contain / center
 
 [[texture]]
 name = "glow"
@@ -92,87 +94,87 @@ file = "textures/glow.png"
 [[effect]]
 name = "lantern"
 source = "effects/lantern.kaze"
-anchor = "bottom-right"    # top / bottom / left / right / 組合わせ
-margin = [48, 48]          # 出力の端からの logical px
-size = [480, 270]          # レイヤーの logical px
-scale = 0.5                # 内部解像度の倍率（0.25〜1）。1 未満は wp_viewporter で拡大
-fps = 15                   # 1〜60（config の max_fps を超えない）
-max_steps = 4000000        # 1 フレームの命令上限（任意。既定 4,000,000、上限 16,000,000）
+anchor = "bottom-right"    # top / bottom / left / right / a combination
+margin = [48, 48]          # logical px from the edge of the output
+size = [480, 270]          # logical px of the layer
+scale = 0.5                # internal resolution factor (0.25 to 1); below 1, scaled up by wp_viewporter
+fps = 15                   # 1 to 60 (never exceeds max_fps in the config)
+max_steps = 4000000        # instruction limit per frame (optional; default 4,000,000, maximum 16,000,000)
 
 [effect.params]
 speed = 0.5
 ~~~
 
-kaze の壁紙プログラムを使う場合は `file` の代わりに `program` を書く:
+To use a kaze wallpaper program, write `program` instead of `file`:
 
 ~~~toml
 [wallpaper]
 program = "wallpaper.kaze"
-size = [480, 270]          # kaze のキャンバス（内部解像度）。省略時は出力バッファと同じ
-fit = "cover"              # cover は viewporter で拡大。それ以外は出力サイズへ拡縮
+size = [480, 270]          # kaze canvas (internal resolution); if omitted, same as the output buffer
+fit = "cover"              # cover is scaled up by the viewporter; others are scaled to the output size
 backdrop = "#101014"
-fps = 30                   # 1〜30（既定 30）
-duration = 10.0            # 1 ループの秒数（既定 10）。フレーム数 = round(duration * fps)
-max_steps = 16000000       # 任意。既定 4,000,000、上限 16,000,000
+fps = 30                   # 1 to 30 (default 30)
+duration = 10.0            # seconds per loop (default 10); frames = round(duration * fps)
+max_steps = 16000000       # optional; default 4,000,000, maximum 16,000,000
 
 [wallpaper.params]
 speed = 0.5
 ~~~
 
-### 4.3 検証（信頼できない入力として扱う）
+### 4.3 Validation (treated as untrusted input)
 
-パックは使う前に次の上限を確かめる。超えたらパックを丸ごと断り、理由を stderr に出して終わる。
+A pack is checked against the following limits before use. If it exceeds any, the whole pack is rejected, the reason goes to stderr, and the program exits.
 
-| 項目 | 上限 |
+| Item | Limit |
 | --- | --- |
-| 圧縮ファイル | 64 MiB |
-| 展開後 | 512 MiB |
-| tar エントリ数 | 256 |
-| 1 ファイル | 64 MiB |
-| パス | 相対のみ、`..` なし、通常ファイルのみ |
-| 画像 | 16384 px 角まで、復号後 256 MiB まで |
-| エフェクト | 16 個まで、ソース 64 KiB まで |
-| kaze 壁紙プログラム | ソース 64 KiB まで、fps 1〜30、600 フレームまで、フレーム数 × キャンバス画素数は 3840×2160×600（約 4.98e9）まで、圧縮後の差分 1 GiB まで |
+| Compressed file | 64 MiB |
+| Unpacked | 512 MiB |
+| tar entries | 256 |
+| Single file | 64 MiB |
+| Paths | Relative only, no `..`, regular files only |
+| Images | Up to 16384 px per side, up to 256 MiB decoded |
+| Effects | Up to 16, source up to 64 KiB each |
+| kaze wallpaper program | Source up to 64 KiB, 1 to 30 fps, up to 600 frames, frames × canvas pixels up to 3840×2160×600 (about 4.98e9), compressed deltas up to 1 GiB |
 
-- `format = 1` 以外は断る。
-- tar はメモリ上で読み、エントリを名前で引く。ディスクへ展開する処理は持たない。
-- `okibi pack` と `okibi check` も同じ検証を通す。
+- Anything other than `format = 1` is rejected.
+- The tar is read in memory and entries are looked up by name. There is no code that unpacks to disk.
+- `okibi pack` and `okibi check` go through the same validation.
 
-## 5. エフェクト言語 kaze
+## 5. The effect language kaze
 
-### 5.1 なぜ独自か
+### 5.1 Why a custom language
 
-| 候補 | 利点 | 嫌な点 |
+| Candidate | Advantages | Drawbacks |
 | --- | --- | --- |
-| Lua (mlua) | 実績、資料が多い | 1 画素ずつ回すと遅い。文字列・テーブルなど余地が大きい。C を同梱してビルド |
-| Rhai | 純 Rust で組込みが簡単 | 動的型で 1 画素ループが遅い。依存が大きい |
-| WGSL (wgpu) | GPU で速い | Vulkan のスタックが重い。ソフトウェア描画の方針に合わない |
-| 独自 (kaze) | 1 値型 f32、バイトコード VM で速く、予算で必ず止まる。決定的で依存なし | 実装が要る |
+| Lua (mlua) | Proven, plenty of material | Slow when looping pixel by pixel. Large surface: strings, tables, etc. Bundles and builds C |
+| Rhai | Pure Rust, easy to embed | Dynamic typing makes per-pixel loops slow. Heavy dependencies |
+| WGSL (wgpu) | Fast on the GPU | The Vulkan stack is heavy. Does not fit the software rendering policy |
+| Custom (kaze) | One value type, f32; fast with a bytecode VM; always stops thanks to the budget. Deterministic, no dependencies | Has to be implemented |
 
-採用: 独自の kaze。数はすべて f32、文は手続き型、実行は 1 命令ずつ数えて予算で打ち切る。
+Decision: the custom language kaze. All numbers are f32, statements are procedural, and execution counts every instruction and cuts off at the budget.
 
-### 5.2 実行モデル
+### 5.2 Execution model
 
-- エントリ: `fn frame(t, w, h)`。毎フレーム新しい状態で呼ぶ。フレーム間で持ち越す変数はない（出力は引数と資源だけで決まる）。
-- `t`: 読み込みからの秒。フレーム番号 n から `t = n / fps` で作る（到着時刻の揺れを持ち込まない）。読み直すと 0 に戻る。
-- `w`, `h`: このレイヤーのバッファの画素数。
-- ホストが渡す資源: キャンバス、出力に合わせて拡縮した壁紙、テクスチャ、パラメータ。
-- 命令の上限: `max_steps`（既定 4,000,000/フレーム）。超えたらそのフレームを打ち切り、エラーにする。
-- 再帰は禁止（コンパイル時に呼び出しグラフを見て検出）。呼び出しの深さ 32、関数 64、局所変数 64/関数まで。
-- エラー（コンパイル時・実行時）は `ファイル:行:列: メッセージ` で stderr に出す。そのエフェクトだけ止め、壁紙と他のエフェクトは続ける。
+- Entry point: `fn frame(t, w, h)`. It is called with fresh state every frame. No variable carries over between frames (the output depends only on the arguments and resources).
+- `t`: seconds since loading. It is computed from the frame number n as `t = n / fps` (so jitter in arrival times does not get in). Reloading resets it to 0.
+- `w`, `h`: the pixel size of this layer's buffer.
+- Resources passed by the host: the canvas, the wallpaper scaled to the output, textures, parameters.
+- Instruction limit: `max_steps` (default 4,000,000 per frame). If exceeded, the frame is cut off with an error.
+- Recursion is forbidden (detected from the call graph at compile time). Limits: call depth 32, 64 functions, 64 local variables per function.
+- Errors (compile time and runtime) go to stderr as `file:line:column: message`. Only that effect stops; the wallpaper and the other effects continue.
 
-### 5.3 文法（v1）
+### 5.3 Grammar (v1)
 
-- コメントは `//`（行末まで）。
-- 値は数（f32）だけ。真偽は 0 / 1 で、0 以外が真。
-- 文字列は資源名にだけ書ける: `tex("glow")`, `param("speed")`。コンパイル時に添字へ直す。
-- トップレベル: `const NAME = 数式`、`fn name(a, b) { ... }`。
-- 文: `let x = e`（不変）、`var x = e`（可変）、代入、`if / else`、`while`、`for i in a..b`（a 以上 b 未満）、`break`、`continue`、`return e`、式文。
-- 式: 算術 `+ - * / %`（`%` は床方向の剰余。負でも正になる）、比較、`&& || !`、関数呼び出し、括弧。`^` は無く `pow(a, b)` を使う。
-- 配列・構造体・クロージャは無い。const は数式だけ。
+- Comments are `//` (to the end of the line).
+- The only values are numbers (f32). Booleans are 0 / 1, and anything other than 0 is true.
+- Strings can only be used for resource names: `tex("glow")`, `param("speed")`. They are turned into indices at compile time.
+- Top level: `const NAME = numeric expression`, `fn name(a, b) { ... }`.
+- Statements: `let x = e` (immutable), `var x = e` (mutable), assignment, `if / else`, `while`, `for i in a..b` (from a, up to but not including b), `break`, `continue`, `return e`, expression statements.
+- Expressions: arithmetic `+ - * / %` (`%` is the floored remainder; positive even for negative numbers), comparison, `&& || !`, function calls, parentheses. There is no `^`; use `pow(a, b)`.
+- There are no arrays, structs or closures. A const is a numeric expression only.
 
 ~~~text
-// lantern.kaze — ゆっくり流れる光の帯
+// lantern.kaze — a slowly drifting band of light
 fn frame(t, w, h) {
     clear(0, 0, 0, 0)
     for y in 0..h {
@@ -187,160 +189,160 @@ fn frame(t, w, h) {
 }
 ~~~
 
-### 5.4 組み込み関数
+### 5.4 Builtin functions
 
-| 区分 | 関数 |
+| Category | Functions |
 | --- | --- |
-| 数学 | `abs floor ceil round fract sqrt pow exp log log2 sin cos tan atan atan2 min max clamp mix step smoothstep sign mod hypot length` |
-| ノイズ | `hash1(n) hash2(x, y) noise1(x) noise2(x, y) fbm2(x, y, oct)` |
-| キャンバス | `clear(r,g,b,a)` `plot(x,y,r,g,b,a)` `rect(x0,y0,x1,y1,r,g,b,a)` `disc(cx,cy,rad,r,g,b,a)` `line(x0,y0,x1,y1,width,r,g,b,a)` |
-| 壁紙 | `bg_r(x,y) bg_g(x,y) bg_b(x,y)` — 出力の画素座標。範囲外は 0 |
-| テクスチャ | `tex_r("名",u,v)` `tex_g` `tex_b` `tex_a`（u,v は 0..1、双線形、端はクランプ）、`tex_w("名")` `tex_h("名")` |
-| パラメータ | `param("名")` |
+| Math | `abs floor ceil round fract sqrt pow exp log log2 sin cos tan atan atan2 min max clamp mix step smoothstep sign mod hypot length` |
+| Noise | `hash1(n) hash2(x, y) noise1(x) noise2(x, y) fbm2(x, y, oct)` |
+| Canvas | `clear(r,g,b,a)` `plot(x,y,r,g,b,a)` `rect(x0,y0,x1,y1,r,g,b,a)` `disc(cx,cy,rad,r,g,b,a)` `line(x0,y0,x1,y1,width,r,g,b,a)` |
+| Wallpaper | `bg_r(x,y) bg_g(x,y) bg_b(x,y)` — pixel coordinates of the output. Out of range is 0 |
+| Textures | `tex_r("name",u,v)` `tex_g` `tex_b` `tex_a` (u,v are 0..1, bilinear, edges clamped), `tex_w("name")` `tex_h("name")` |
+| Parameters | `param("name")` |
 
-- 色は r,g,b,a とも 0..1。キャンバスは乗算済みアルファ。`plot` などは source-over。
-- 座標は f32。`plot` は整数に切り下げ、キャンバスの外は捨てる。
-- `rect` の x1, y1 は排他。`disc` と `line` の縁は 1 画素のアンチエイリアス（距離で滑らかにする）。
+- Colors r,g,b,a are each 0..1. The canvas is premultiplied alpha. `plot` and the others are source-over.
+- Coordinates are f32. `plot` rounds down to integers and discards anything outside the canvas.
+- x1, y1 of `rect` are exclusive. The edges of `disc` and `line` have 1 pixel of antialiasing (smoothed by distance).
 
-### 5.5 ノイズの仕様（変えない）
+### 5.5 Noise specification (do not change)
 
-- `hash1` / `hash2`: 引数を整数のビットに直し、32 bit の mix（xorshift と乗算の組）をかけて上位 24 bit を 0..1 に写す。乱数の状態は持たない。
-- `noise2`: 格子点 4 つの hash を smoothstep の重みで補間。
-- `fbm2`: オクターブを重ねる。倍率 2、振幅 0.5、oct は 1〜8 に丸める。
-- 値はテストに期待値として留める。変えるならテストも直す（出力が変わる変更なので）。
+- `hash1` / `hash2`: convert the arguments to integer bits, apply a 32-bit mix (a set of xorshifts and multiplications), and map the top 24 bits to 0..1. There is no random number state.
+- `noise2`: interpolates the hashes of 4 lattice points with smoothstep weights.
+- `fbm2`: layers octaves. Frequency factor 2, amplitude factor 0.5, oct clamped to 1 to 8.
+- The values are pinned as expected values in the tests. If you change them, update the tests too (it is a change that alters the output).
 
-## 6. 描画
+## 6. Rendering
 
-### 6.1 壁紙
+### 6.1 Wallpaper
 
-- 復号: image crate。webp（静止画）/ png / jpeg。
-- fit: `cover`（はみ出しは中央で切る）、`contain`（余白は backdrop）、`center`（原寸、はみ出しは切る）、`tile`（繰り返し）。
-- 拡縮: fast_image_resize（Lanczos3）。起動と出力の変更のときだけ 1 回。
-- 出力ごとに XRGB8888 のバッファを 1 枚持つ。壁紙レイヤーのバッファと、エフェクトの `bg_*` が読む配列は同じものを使う。1920×1080 で 8.3 MiB。
+- Decoding: the image crate. webp (still) / png / jpeg.
+- fit: `cover` (overflow cropped around the center), `contain` (margins are backdrop), `center` (original size, overflow cropped), `tile` (repeated).
+- Scaling: fast_image_resize (Lanczos3). Once, only at startup and on output changes.
+- One XRGB8888 buffer per output. The wallpaper layer's buffer and the array read by `bg_*` in effects are the same one. 8.3 MiB at 1920×1080.
 
-### 6.1.1 kaze 壁紙プログラム
+### 6.1.1 kaze wallpaper programs
 
-- `[wallpaper] program` で kaze の `fn frame(t, w, h)` を書く。1 ループのフレーム数は `round(duration * fps)`（1〜600、fps は 1〜30）。
-- 初回にフレーム 0..frames-1 を kaze VM で描き（`t = n / fps`）、フレーム間差分を「変更のない画素数のスキップ、変更画素数のラン、変更後の画素」のランフローにしてフレームごとに zstd（レベル 3）で圧縮する。最初のフレームは非圧縮で 1 枚持つ。フレームは番号だけで決まるので、連続した範囲に分けて最大 4 スレッドで準備する（結果はスレッド数に依らない）。
-- `size` があり `fit = cover` なら、フレームはこの内部解像度のまま準備する（拡縮しない）。再生時は shm バッファを内部解像度にし、wp_viewporter の `set_source` で中央クロップ・`set_destination` で出力 logical サイズへ拡大する。これが一番軽い経路（480×270 を 1920×1080 に出すと画素・転送量・差分が 1/16）。
-- `size` が無い・`fit` が cover 以外なら、出力画素サイズへ fit・Lanczos3 拡縮したフレームを準備する従来経路。
-- 準備結果は `~/.cache/okibi/wall-v1-<hash>.bin` にキャッシュする（プログラムのソース・テクスチャ・パラメータ・内部サイズ・fps・フレーム数・出力サイズ・fit・backdrop をキーに含む）。キャッシュはパックの展開ではなく再生用の派生データ。キャッシュが読めない・書けない場合は準備からやり直すだけで、起動は失敗させない。
-- 再生は 1 枚の shm バッファに対して、表示すべきフレーム番号までの delta を順に適用し、バッファ全体に `damage_buffer` して commit する。バッファは必要なときだけ zstd の展開バッファを使い回す。ループの折り返しやフレーム飛びでは必要に応じて先頭フレームからやり直す。
-- エフェクトの `bg_*` が読む壁紙配列は最初のフレーム（エフェクトがあるときは出力サイズへ拡縮した最初のフレーム）のまま。アニメーションに追従しない。
-- フレームごとの damage 矩形は、差分のラン（変わった画素の位置）から求める。フレーム全体の比較はループの継ぎ目の 1 回だけ。
-- 停止した動きや静的な部分はフレーム間差分が 0 になるため、再生 CPU とキャッシュが小さくなる。動く面積を小さくする・描画を軽くするのが電力効率のつまみ。
+- `[wallpaper] program` holds a kaze `fn frame(t, w, h)`. The number of frames per loop is `round(duration * fps)` (1 to 600; fps is 1 to 30).
+- On the first run, frames 0..frames-1 are drawn by the kaze VM (`t = n / fps`). The differences between frames become a run stream of "number of unchanged pixels to skip, run of changed pixels, the changed pixels", compressed per frame with zstd (level 3). The first frame is kept as one uncompressed copy. A frame depends only on its number, so preparation is split into contiguous ranges over up to 4 threads (the result does not depend on the thread count).
+- If there is a `size` and `fit = cover`, frames are prepared at this internal resolution (no scaling). At playback, the shm buffer is at the internal resolution, and wp_viewporter crops around the center with `set_source` and scales up to the output's logical size with `set_destination`. This is the lightest path (showing 480×270 on 1920×1080 cuts pixels, transfer and deltas to 1/16).
+- Without `size`, or with a `fit` other than cover, the original path is used: frames are prepared with fit and Lanczos3 scaling at the output's pixel size.
+- The result is cached in `~/.cache/okibi/wall-v1-<hash>.bin` (the key includes the program source, textures, parameters, internal size, fps, frame count, output size, fit and backdrop). The cache is derived data for playback, not an unpacked pack. If the cache cannot be read or written, preparation is simply redone; startup does not fail.
+- Playback applies the deltas in order up to the frame number to be shown, on a single shm buffer, then calls `damage_buffer` on the whole buffer and commits. The zstd decompression buffer is reused, only when needed. When the loop wraps around or frames are skipped, it starts over from the first frame as needed.
+- The wallpaper array read by `bg_*` in effects stays at the first frame (if there are effects, the first frame scaled to the output size). It does not follow the animation.
+- The damage rectangles for each frame are computed from the runs in the delta (the positions of changed pixels). A full-frame comparison happens only once, at the loop seam.
+- Motion that has stopped and static parts have zero difference between frames, so playback CPU and the cache shrink. The knobs for power efficiency are a smaller moving area and lighter drawing.
 
-### 6.2 エフェクト
+### 6.2 Effects
 
-- バッファは `round(logical × output scale × effect scale)` 画素。ホストが `frame(t, w, h)` を呼んで描いた結果をそのまま attach する。
-- 前のフレームとバイト単位で同じなら commit しない。止まった絵のエフェクトは commit 0 になる。
-- 任意の最適化: 読み込み時に t の違う 2 フレームを描いて一致したら、時刻に依存しないとみなし最初の 1 回だけで止める。
+- The buffer is `round(logical × output scale × effect scale)` pixels. The host calls `frame(t, w, h)` and attaches the drawn result as is.
+- If it is byte-for-byte identical to the previous frame, it is not committed. An effect with a still picture makes 0 commits.
+- Optional optimization: at load time, draw 2 frames with different t; if they match, treat the effect as time-independent and stop after the first one.
 
-### 6.3 時間とタイマー
+### 6.3 Time and timers
 
-- calloop のタイマーを 1/fps で回す。フレーム番号 n を増やして `t = n / fps`。
-- 遅れが出たらフレームを飛ばして合わせ直す（貯めない）。
-- 再読み込み（SIGUSR1）で n = 0。
-- commit のたびに `wl_surface.frame` を頼み、done が返るまで次のフレームを描かない。コンポジタが見えない surface に done を返さない間は描画が止まる。Hyprland 0.57.2 は隠れたレイヤー自身には done を返し続け、subsurface には返さない。そのため kaze 壁紙もエフェクトも desync subsurface に描き、全画面の窓の裏で両方止める（sway 1.12 でも止まる）。見えるようになったら、その時刻のフレームへ合わせ直す。
-- layer-shell の configure が同じ大きさで繰り返されても描き直さない。
-- kaze 壁紙プログラムは専用の calloop タイマーを 1 本だけ登録し、次のフレーム境界の時刻を `TimeoutAction::ToInstant` で予約する。アニメーションが無いときはタイマーを外す。
+- A calloop timer runs at 1/fps. The frame number n is incremented and `t = n / fps`.
+- If it falls behind, frames are skipped to catch up (no backlog).
+- On reload (SIGUSR1), n = 0.
+- Every commit requests `wl_surface.frame`, and the next frame is not drawn until done comes back. While the compositor does not return done for an invisible surface, drawing stops. Hyprland 0.57.2 keeps returning done for a hidden layer itself, but not for its subsurfaces. So both kaze wallpapers and effects are drawn on desync subsurfaces, and both stop behind a full-screen window (they also stop on sway 1.12). When they become visible again, they catch up to the frame for the current time.
+- Repeated layer-shell configures with the same size do not trigger a redraw.
+- For kaze wallpaper programs, a single dedicated calloop timer is registered, and the time of the next frame boundary is scheduled with `TimeoutAction::ToInstant`. The timer is removed when there is no animation.
 
-## 7. 設定
+## 7. Config
 
 `~/.config/okibi/config.toml`:
 
 ~~~toml
-# 名前なら ~/.local/share/okibi/themes/<名前>.okb、パスならそのファイル
+# A name means ~/.local/share/okibi/themes/<name>.okb; a path means that file
 theme = "kumiko"
 max_fps = 15
 
 [outputs."DP-1"]
-theme = "kumiko-small"     # 出力ごとの上書き（任意）
+theme = "kumiko-small"     # per-output override (optional)
 ~~~
 
-- 優先順: `--pack` > config の `theme`。
-- SIGUSR1 で config とパックを読み直す。
+- Precedence: `--pack` > `theme` in the config.
+- SIGUSR1 reloads the config and the pack.
 
 ## 8. CLI
 
-| コマンド | 内容 |
+| Command | What it does |
 | --- | --- |
-| `okibi run [--pack <file.okb>]` | デーモンとして動く。既定は config の theme |
-| `okibi pack <dir> [-o <out.okb>]` | 素材ディレクトリを検証して `.okb` にする（kaze のコンパイルもここで通す） |
-| `okibi check <file.okb>` | パックを検証し、エフェクトをコンパイルして結果を出す |
-| `okibi render <file.okb> [--effect <名>] --size 480x270 --t 1.5 -o f.png` | Wayland 無しで 1 フレームを PNG に描く（テスト用。`--effect` 省略時は壁紙） |
+| `okibi run [--pack <file.okb>]` | Runs as a daemon. The default is the theme in the config |
+| `okibi pack <dir> [-o <out.okb>]` | Validates an asset directory and makes a `.okb` (also compiles the kaze code) |
+| `okibi check <file.okb>` | Validates a pack, compiles the effects and prints the results |
+| `okibi render <file.okb> [--effect <name>] --size 480x270 --t 1.5 -o f.png` | Renders one frame to a PNG without Wayland (for testing; without `--effect`, the wallpaper) |
 | `okibi --version` | |
 
-## 9. 性能
+## 9. Performance
 
-| 状態 | 目標 | 実測（release、2026-12-25） |
+| State | Target | Measured (release, 2026-12-25) |
 | --- | --- | --- |
-| 静止画の壁紙だけ | 起動時の 1 commit の後は commit 0、CPU ほぼ 0% | commit 0、CPU ほぼ 0% |
-| 見本のエフェクト（480×270、scale 0.5 → 内部 240×135、15fps） | 1 コアの 5% 以下 | 3.7 ms/フレーム、run で約 6%（pulse 込み） |
-| 1 フレームの処理 | 15fps の枠（66 ms）の 1/4 以内 | 3.7 ms（枠の約 1/18） |
-| kaze 壁紙プログラム（`examples/flow`、内部 480×270 → 出力 1920×1080、30fps、300 フレーム、キャッシュ済み起動） | awww より電力効率で上（CPU・メモリ・転送量が少ない） | CPU 約 0.65%（awww 実測 約 3.90%）、RSS 約 7 MB（awww 約 133 MB）、キャッシュ 2.1 MB（awww 75 MB）、起動 0.02 秒 |
+| Still wallpaper only | 0 commits after the 1 commit at startup, CPU about 0% | 0 commits, CPU about 0% |
+| Sample effect (480×270, scale 0.5 → internal 240×135, 15 fps) | 5% of one core or less | 3.7 ms/frame, about 6% in run (including pulse) |
+| Processing one frame | Within 1/4 of the 15 fps slot (66 ms) | 3.7 ms (about 1/18 of the slot) |
+| kaze wallpaper program (`examples/flow`, internal 480×270 → output 1920×1080, 30 fps, 300 frames, started from cache) | More power-efficient than awww (less CPU, memory and transfer) | CPU about 0.65% (awww measured about 3.90%), RSS about 7 MB (awww about 133 MB), cache 2.1 MB (awww 75 MB), startup 0.02 s |
 
-- 費用の目安: VM の命令 1 つ 2〜3 ns、組み込みの fbm2（3 オクターブ）1 回 50〜100 ns。240×135 = 32,400 画素で fbm2 を 1 回/画素でも 2〜3 ms/フレーム → 15fps で 1 コアの 3〜5%。
-- 実測（release、`okibi render examples/kumiko --effect lantern --size 240x135 --time`）: 3.7 ms/フレーム。run の CPU は約 6% で、目標の 5% をわずかに上回る。fbm2 の Rust 実装と VM の解釈実行が主な費用。
-- kaze 壁紙の実測（同じ 1920×1080 出力で、awww は 30fps のアニメーション WebP（2560×1600） を再生中の比較）: okibi（`examples/flow`）は 9.16 秒で 6 ticks（約 0.65%、307 commit / skip 0）、awww は 10.01 秒で 39 ticks（約 3.90%）。okibi のキャッシュは 2.1 MB（awww 75 MB）、RSS は約 7 MB（awww 約 133 MB）。
-- kaze 壁紙の初回準備（`examples/flow` 300 フレーム）は 0.36 秒、以後はキャッシュから 0.02 秒で起動する。内部解像度で描き viewporter で拡大するため、フル解像度へ毎フレーム拡縮しない。
-- 4K（`examples/flow` を `size = [3840, 2160]` にした 300 フレーム、4 コアのクラウド VM、2026-12-26）:
+- Rough costs: 2 to 3 ns per VM instruction, 50 to 100 ns per call of the builtin fbm2 (3 octaves). At 240×135 = 32,400 pixels, even one fbm2 per pixel is 2 to 3 ms/frame → 3 to 5% of one core at 15 fps.
+- Measured (release, `okibi render examples/kumiko --effect lantern --size 240x135 --time`): 3.7 ms/frame. CPU in run is about 6%, slightly over the 5% target. The main costs are the Rust implementation of fbm2 and the VM's interpretation.
+- kaze wallpaper measurements (on the same 1920×1080 output, compared with awww playing a 30 fps animated WebP (2560×1600)): okibi (`examples/flow`) used 6 ticks in 9.16 s (about 0.65%, 307 commits / 0 skips); awww used 39 ticks in 10.01 s (about 3.90%). okibi's cache is 2.1 MB (awww 75 MB) and its RSS about 7 MB (awww about 133 MB).
+- The first preparation of a kaze wallpaper (`examples/flow`, 300 frames) takes 0.36 s; after that it starts from the cache in 0.02 s. It draws at the internal resolution and scales up with the viewporter, so there is no per-frame scaling to full resolution.
+- 4K (`examples/flow` with `size = [3840, 2160]`, 300 frames, 4-core cloud VM, 2026-12-26):
 
-  | 項目 | 変更前（上限だけ拡張） | 変更後 |
+  | Item | Before (only the limit raised) | After |
   | --- | --- | --- |
-  | 初回準備 | 約 22 秒（60 フレームの 4.51 秒から換算） | 4.7 秒 |
-  | damage 矩形の計算（起動ごと） | 約 5 秒（同じく換算） | 0.42 秒 |
-  | 再生の CPU（表示中） | 1 コアの約 2.2% | 約 2.2% |
-  | 再生の CPU（全画面の窓の裏） | 約 2.2% | 0% |
+  | First preparation | About 22 s (extrapolated from 4.51 s for 60 frames) | 4.7 s |
+  | Computing damage rectangles (every start) | About 5 s (extrapolated the same way) | 0.42 s |
+  | Playback CPU (visible) | About 2.2% of one core | About 2.2% |
+  | Playback CPU (behind a full-screen window) | About 2.2% | 0% |
 
-  再生は headless の sway（pixman）で測った。pixman は表示中のバッファを返さないので、返却待ちだけを外した計測用ビルドを使った。
-- Hyprland 0.57.2 での確認（QEMU の VM、virtio-gpu、llvmpipe、2026-12-26）。実 GPU の数字ではないので、比だけを見る。30fps の滑らかさは VM が遅くて確かめられていない。
-  - 全画面の窓の裏: 変更前は Hyprland の合成が続き（VM の 4 コアで約 230%）、変更後は壁紙の commit も合成も 0。窓を閉じると再開する。
-  - `examples/kumiko` のエフェクトも同じ。subsurface に移す前は隠れていても commit が続き（VM で okibi 約 57%、Hyprland 約 79%）、移した後は commit 0、CPU は合わせて 1% 未満。表示中の負荷は変わらない。
-  - 1 フレームの合成 CPU（4K 出力、damage のみ）: 内部 480×270 で 2.7〜2.9 秒、1920×1080 で 2.4 秒、3840×2160 で 2.3 秒。実行ごとの揺れが 15% ほどあり、内部解像度の差はほぼ無い。合成の重さは画面上の damage の面積で決まる。
-  - 画面全体を damage にすると 12〜13 秒かかる。damage を絞る効果は約 8 割。
-  - 幅 960 未満のフレームは damage のタイルを 8 画素にする（それ以上は 16）。480×270 の damage は 14.1% から 11.8% に減り、合成 CPU は 2 回ずつの平均で約 14% 減った。
-- 内部解像度の比較（同じ環境、差分の適用だけの時間）: 480×270 は 0.03 ms/フレーム・damage 1.8 万画素、1920×1080 は 0.17 ms・23 万画素、3840×2160 は 0.44 ms・89 万画素。どれも 4K へ拡大表示できる。
-- 下げるつまみ: `fps`、`scale`/壁紙の `size`（内部解像度）、`size`（矩形）、`max_steps`、エフェクト/壁紙プログラムの式。
-- 上げすぎは予算超過でフレームを打ち切る。数字を変えたら `render --time` と `top` で測り直してここを更新する。
+  Playback was measured on headless sway (pixman). pixman does not return the buffer while it is being displayed, so a measurement build with only the wait for release removed was used.
+- Checks on Hyprland 0.57.2 (QEMU VM, virtio-gpu, llvmpipe, 2026-12-26). These are not real GPU numbers, so look only at the ratios. Smoothness at 30 fps could not be confirmed because the VM is slow.
+  - Behind a full-screen window: before the change, Hyprland kept compositing (about 230% across the VM's 4 cores); after it, both wallpaper commits and compositing are 0. It resumes when the window is closed.
+  - The effects in `examples/kumiko` behave the same. Before moving to a subsurface, commits continued even while hidden (okibi about 57% and Hyprland about 79% in the VM); after the move there are 0 commits and the combined CPU is under 1%. The load while visible is unchanged.
+  - Compositing CPU per frame (4K output, damage only): 2.7 to 2.9 s at internal 480×270, 2.4 s at 1920×1080, 2.3 s at 3840×2160. Runs vary by about 15%, and the internal resolution makes almost no difference. The cost of compositing is determined by the damaged area on screen.
+  - Damaging the whole screen takes 12 to 13 s. Narrowing the damage saves about 80%.
+  - Frames less than 960 wide use 8-pixel damage tiles (16 at or above that). Damage at 480×270 dropped from 14.1% to 11.8%, and compositing CPU dropped by about 14%, averaging two runs each.
+- Internal resolution comparison (same environment, time for applying deltas only): 480×270 is 0.03 ms/frame with 18,000 damaged pixels, 1920×1080 is 0.17 ms with 230,000 pixels, 3840×2160 is 0.44 ms with 890,000 pixels. All of them can be scaled up to 4K.
+- Knobs for lowering the load: `fps`, `scale` / the wallpaper's `size` (internal resolution), `size` (rectangle), `max_steps`, and the expressions in the effect or wallpaper program.
+- Raising them too far exceeds the budget and cuts off the frame. If you change the numbers, measure again with `render --time` and `top` and update this section.
 
-## 10. テストと確認
+## 10. Tests and checks
 
-- `nix develop --command cargo test`: kaze（字句・構文・予算・エラー位置・ハッシュの期待値）、pack（往復・不正なパック・上限）、fit の計算、`render` で描いた PNG の比較。
-- 実機: `cargo run -- run --pack ...` → `hyprctl layers` に `okibi-bg` と `okibi-fx-*` が出る、`grim` で撮って見る、`top -p $(pgrep okibi)` で CPU を見る。
-- ビルドには nix develop を使う。
+- `nix develop --command cargo test`: kaze (lexing, parsing, budget, error positions, expected hash values), pack (round trip, invalid packs, limits), fit calculations, comparison of PNGs drawn with `render`.
+- On a real machine: `cargo run -- run --pack ...` → `okibi-bg` and `okibi-fx-*` appear in `hyprctl layers`, take a screenshot with `grim` and look at it, watch CPU with `top -p $(pgrep okibi)`.
+- Use nix develop for builds.
 
-## 11. 構成（予定）
+## 11. Layout (planned)
 
 ~~~text
-src/main.rs              CLI（run / pack / check / render）
+src/main.rs              CLI (run / pack / check / render)
 src/config.rs            config.toml
-src/pack.rs              .okb の読み書きと検証
-src/theme.rs             検証済みパックの読み込みとエフェクトのコンパイル
-src/animation.rs         kaze 壁紙のフレーム差分準備・キャッシュ・再生
-src/wayland/mod.rs       接続・registry・アニメーション再生
-src/wayland/layer.rs     layer-shell サーフェス
-src/wayland/shm.rs       shm バッファ（memfd + mmap）
-src/wayland/output.rs    出力の追跡（xdg-output, scale）
-src/render/wallpaper.rs  復号・fit・拡縮
-src/render/canvas.rs     キャンバスと合成
+src/pack.rs              reading, writing and validating .okb
+src/theme.rs             loading a validated pack and compiling its effects
+src/animation.rs         kaze wallpaper frame deltas: preparation, cache, playback
+src/wayland/mod.rs       connection, registry, animation playback
+src/wayland/layer.rs     layer-shell surfaces
+src/wayland/shm.rs       shm buffers (memfd + mmap)
+src/wayland/output.rs    output tracking (xdg-output, scale)
+src/render/wallpaper.rs  decoding, fit, scaling
+src/render/canvas.rs     canvas and compositing
 src/kaze/{lexer,parser,compile,vm,builtins}.rs
-examples/kumiko/         見本パックの素材（静止画壁紙 + エフェクト）
-examples/flow/           kaze 壁紙プログラムの見本（動く格子と灯り）
+examples/kumiko/         sample pack assets (still wallpaper + effects)
+examples/flow/           sample kaze wallpaper program (lattice and moving lights)
 ~~~
 
-## 12. 将来（v2 以降）
+## 12. Future (v2 and later)
 
-- トリガー: 音楽の再生中だけエフェクトを動かす（MPRIS）、フルスクリーンの窓がある間は止める、アイドルで別の壁紙。
-- 動画壁紙（mp4 など）。
-- アニメーション WebP/GIF のデコーダ（アニメーションは kaze で書く方針）。
-- 壁紙の入れ替えにフェード。
-- kaze: 配列、文字列、複数のエントリ（イベント入力）。
-- 小数スケール（wp_fractional_scale_v1）。
-- ファイルが変わったら自動で読み直す。
+- Triggers: run effects only while music is playing (MPRIS), stop while there is a full-screen window, a different wallpaper when idle.
+- Video wallpapers (mp4, etc.).
+- Animated WebP/GIF decoder (the policy is to write animations in kaze).
+- Fade when switching wallpapers.
+- kaze: arrays, strings, multiple entry points (event input).
+- Fractional scale (wp_fractional_scale_v1).
+- Automatic reload when files change.
 
-## 13. 未決
+## 13. Open questions
 
-- awww を置き換えるか併用するか。
-- tar + zstd を独自の容器にするかは、必要になるまで変えない。
-- 見本のエフェクトの中身と枚数。
+- Whether to replace awww or use both.
+- Whether to replace tar + zstd with a custom container: no change until it is needed.
+- The content and number of the sample effects.

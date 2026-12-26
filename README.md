@@ -1,6 +1,6 @@
 # okibi（熾火）
 
-[日本語](README.ja.md)
+[日本語](README_jp.md)
 
 An animated wallpaper app for Hyprland. A single Rust binary that draws still wallpapers, animated wallpapers written in a small language called `kaze`, and small rectangular effects. All drawing is done on the CPU (wl_shm); the GPU is not used.
 
@@ -45,7 +45,7 @@ Stop other wallpaper daemons such as awww first, so they do not overlap. Quit wi
 
 `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_CACHE_HOME` are used when set.
 
-How to make packs and the `kaze` syntax are in [docs/kaze-guide.md](docs/kaze-guide.md); the design is in [docs/design.md](docs/design.md). Both are in Japanese, and the design document predates the subsurface prototype.
+How to make packs and the `kaze` syntax are in [docs/kaze-guide.md](docs/kaze-guide.md); the design is in [docs/design.md](docs/design.md). The design document predates the subsurface prototype.
 
 ## Power measurements
 

@@ -43,7 +43,7 @@ awww などほかの壁紙デーモンは、重ならないように止めてか
 
 `XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME` があれば、そちらを使います。
 
-パックの作り方と `kaze` の文法は [docs/kaze-guide.md](docs/kaze-guide.md)、設計は [docs/design.md](docs/design.md) にあります。設計書は subsurface の試作より前の内容です。
+パックの作り方と `kaze` の文法は [docs/kaze-guide_jp.md](docs/kaze-guide_jp.md)、設計は [docs/design_jp.md](docs/design_jp.md) にあります。設計書は subsurface の試作より前の内容です。
 
 ## 消費電力の測定
 
