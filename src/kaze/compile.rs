@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::kaze::batch;
 use crate::kaze::builtins::Builtin;
 use crate::kaze::parser::{parse, BinOp, Expr, ExprKind, FnDef, Loc, ParseError, ProgramAst, Stmt, UnOp};
 use crate::kaze::{Function, Instr, KazeError, Op, Program};
@@ -490,6 +491,9 @@ impl<'a> FnCompiler<'a> {
                 self.scopes.pop();
                 let inc = self.code.len();
                 self.emit(Op::IncJumpIfLt { slot: var_slot, end_slot, target: loop_start }, *loc);
+                if batch::is_batchable(&self.code, loop_start, inc, var_slot) {
+                    self.code[loop_start].op = Op::LoopStart { slot: var_slot, end_slot, inc };
+                }
                 let after = self.code.len();
                 self.patch(jf, after);
                 let lo = self.loops.pop().unwrap();

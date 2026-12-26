@@ -1,4 +1,5 @@
 use crate::canvas::Canvas;
+use crate::kaze::batch::{Lanes, LANES};
 use crate::wallpaper::Background;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,7 +115,13 @@ impl Builtin {
 
     pub fn is_pure(self) -> bool {
         use Builtin::*;
-        !matches!(self, Clear | Plot | Rect | Disc | Line | BgR | BgG | BgB)
+        !self.draws() && !matches!(self, BgR | BgG | BgB)
+    }
+
+    /// Whether it changes the canvas.
+    pub fn draws(self) -> bool {
+        use Builtin::*;
+        matches!(self, Clear | Plot | Rect | Disc | Line)
     }
 }
 
@@ -156,7 +163,8 @@ fn hash_bits(xi: u32, yi: u32) -> u32 {
 
 #[inline]
 pub fn unit_hash(h: u32) -> f32 {
-    ((h >> 8) as f32) / 16_777_216.0
+    // The cast through i32 is exact for 24 bits and has a vector instruction, unlike u32.
+    ((h >> 8) as i32 as f32) / 16_777_216.0
 }
 
 #[inline]
@@ -236,6 +244,65 @@ pub fn fbm2(x: f32, y: f32, oct: f32) -> f32 {
         amp *= 0.5;
     }
     sum / norm
+}
+
+/// `fbm2` for every lane, written to `x`. Bit-identical to calling `fbm2` in a loop.
+pub fn fbm2_lanes(x: &mut Lanes, y: &Lanes, oct: &Lanes) {
+    // In this range every octave fits an i32, and one octave count serves all lanes.
+    let in_range = |v: &f32| v.abs() < 8_000_000.0;
+    if !(x.iter().all(in_range) && y.iter().all(in_range) && oct.iter().all(|o| *o == oct[0])) {
+        for ((x, y), oct) in x.iter_mut().zip(y).zip(oct) {
+            *x = fbm2(*x, *y, *oct);
+        }
+        return;
+    }
+    let oct = oct[0].round().clamp(1.0, 8.0) as i32;
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the CPU supports AVX2 and the coordinates were checked above.
+        unsafe { fbm2_lanes_avx2(x, y, oct) };
+        return;
+    }
+    // SAFETY: the coordinates were checked above.
+    unsafe { fbm2_lanes_in_range(x, y, oct) }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn fbm2_lanes_avx2(x: &mut Lanes, y: &Lanes, oct: i32) {
+    unsafe { fbm2_lanes_in_range(x, y, oct) }
+}
+
+/// # Safety
+/// Coordinates times 2^7 must fit an i32.
+#[inline(always)]
+unsafe fn fbm2_lanes_in_range(x: &mut Lanes, y: &Lanes, oct: i32) {
+    // `f32::floor` is a library call without SSE4.1, which would keep this loop from being vectorised.
+    let floor = |v: f32| {
+        let i = unsafe { v.to_int_unchecked::<i32>() };
+        i - i32::from(i as f32 > v)
+    };
+    let mut fy = *y;
+    let mut sum = [0.0f32; LANES];
+    let mut amp = 1.0f32;
+    let mut norm = 0.0f32;
+    for _ in 0..oct {
+        for ((fx, fy), sum) in x.iter_mut().zip(&mut fy).zip(&mut sum) {
+            let (ix, iy) = (floor(*fx), floor(*fy));
+            let ux0 = *fx - ix as f32;
+            let uy0 = *fy - iy as f32;
+            let ux = ux0 * ux0 * (3.0 - 2.0 * ux0);
+            let uy = uy0 * uy0 * (3.0 - 2.0 * uy0);
+            *sum += amp * noise2_bits(ix as u32, iy as u32, ux, uy);
+            *fx *= 2.0;
+            *fy *= 2.0;
+        }
+        norm += amp;
+        amp *= 0.5;
+    }
+    for (x, sum) in x.iter_mut().zip(sum) {
+        *x = sum / norm;
+    }
 }
 
 /// Evaluates a pure (value-returning) builtin.

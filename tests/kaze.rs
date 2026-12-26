@@ -285,3 +285,48 @@ fn depth_limit() {
     let e = Program::compile(&src, "a.kaze", &[], &[]).unwrap_err();
     assert!(e.message.contains("depth"));
 }
+
+/// `if 0 {}` keeps a loop on the scalar VM, which serves as the reference.
+#[test]
+fn batched_loops_match_the_scalar_vm() {
+    let tex = Texture::from_rgba(2, 2, (0..16).map(|i| i * 16).collect());
+    let wall = Wallpaper { width: 4, height: 4, rgba: (0..64).map(|i| i * 4).collect() };
+    let bg = render_wall(&wall, Fit::Cover, [0, 0, 0, 255], 150, 9).unwrap();
+    let bodies = [
+        "plot(x, y, 1, 0.7, 0.3, smoothstep(0.3, 0.8, fbm2(x * 0.13 - 9 + t, y * 0.2 - 3, 4)))",
+        "plot(x, y, 1, 1, 1, fbm2(x * 3000000, y, 8))",
+        "plot(x, y, 1, 1, 1, fbm2(x / (x - 40), y, 3))",
+        "plot(x, y, 1, 1, 1, fbm2(x * 0.1, y * 0.1, x / 20))",
+        "plot(x % 50, y, x / w, y / h, 1, 0.4)",
+        "plot(x, y, bg_r(x, y), bg_g(x, y), tex_b(\"g\", x / w, y / h), 0.8)",
+        "last = sin(x) * param(\"p\") - (x < 70) + !(x % 3)\n plot(x, y, last, 0.2, tex_w(\"g\") / 4, 0.9)",
+        "disc(x, y, 1.5, 0.2, noise1(x), hash2(x, y), 0.3)",
+        // Values carried between iterations and several drawing calls stay scalar.
+        "last = last * 0.9 + 0.01\n plot(x, y, 1, 1, 1, last)",
+        "plot(x + 1, y, 1, 0, 0, 0.5)\n plot(x, y, 0, 1, 0, 0.5)",
+    ];
+    for body in bodies {
+        for range in ["0..w", "0.3..w - 0.2", "3..7", "-5..200"] {
+            let run = |guard: &str, max_steps: u64| {
+                let src = format!(
+                    "fn frame(t, w, h) {{\n var last = 0\n for y in 0..h {{\n for x in {range} {{\n {body}\n {guard} }}\n \
+                     plot(0, y, last, 0, 0, 0.5)\n }}\n}}"
+                );
+                let p = compile_res(&src, &["g".into()], &["p".into()]);
+                p.run_frame(150, 9, 0.4, Some(&bg), std::slice::from_ref(&tex), &[0.7], max_steps).map(|c| c.data)
+            };
+            let same = run("", 1_000_000).unwrap() == run("if 0 { }", 1_000_000).unwrap();
+            assert!(same, "{body} over {range}");
+        }
+    }
+}
+
+#[test]
+fn batched_loops_keep_the_step_budget() {
+    let p = compile("fn frame(t, w, h) {\n for x in 0..w {\n  plot(x, 0, 1, 1, 1, 1)\n }\n}");
+    // 13 per iteration, 4 to set up the loop, 2 to return.
+    let steps = 13 * 100 + 4 + 2;
+    assert!(p.run_frame(100, 1, 0.0, None, &[], &[], steps).is_ok());
+    assert!(p.run_frame(100, 1, 0.0, None, &[], &[], steps - 1).is_err());
+    assert!(p.run_frame(100, 1, 0.0, None, &[], &[], 13 * 70).unwrap_err().to_string().contains("step budget"));
+}
