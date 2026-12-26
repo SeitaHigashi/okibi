@@ -40,6 +40,8 @@ use crate::wallpaper::Background;
 use zwlr_layer_shell_v1::Layer as WlrLayer;
 use zwlr_layer_surface_v1::{Anchor as LsAnchor, KeyboardInteractivity};
 
+const EFFECT_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 15);
+
 static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
 
 extern "C" fn signal_handler(sig: libc::c_int) {
@@ -196,6 +198,16 @@ struct Layer {
     frame_due: bool,
 }
 
+impl Layer {
+    fn can_draw_effect(&self) -> bool {
+        self.kind.is_effect()
+            && self.configured.is_some()
+            && !self.needs_attach
+            && !self.awaiting_frame
+            && self.frame.as_ref().is_some_and(|f| !f.stopped)
+    }
+}
+
 pub struct State {
     qh: QueueHandle<State>,
     compositor: Option<wl_compositor::WlCompositor>,
@@ -214,6 +226,7 @@ pub struct State {
     running: bool,
     reload_requested: bool,
     anim_timer_active: bool,
+    effect_timer_active: bool,
     anim_scratch: Vec<u8>,
     anim_decomp: Option<zstd::bulk::Decompressor<'static>>,
 }
@@ -238,6 +251,7 @@ impl State {
             running: true,
             reload_requested: false,
             anim_timer_active: false,
+            effect_timer_active: false,
             anim_scratch: Vec::new(),
             anim_decomp: zstd::bulk::Decompressor::new().ok(),
         }
@@ -701,6 +715,7 @@ impl State {
             l.needs_attach = false;
             // A callback of a replaced child surface never arrives.
             l.awaiting_frame = false;
+            l.frame_due = false;
         }
         if let Some(o) = self.outputs.get_mut(&output_id) {
             o.animation = Some(AnimPlayback {
@@ -805,7 +820,11 @@ impl State {
     }
 
     fn has_active_animation(&self) -> bool {
-        self.outputs.values().any(|o| o.bg_key.is_some() && o.animation.as_ref().is_some_and(|p| !p.done))
+        // `frame_due`: hidden, so there is nothing to wake up for until the compositor asks for the next frame.
+        self.outputs.values().any(|o| {
+            o.bg_key.and_then(|k| self.layers.get(&k)).is_some_and(|l| !l.frame_due)
+                && o.animation.as_ref().is_some_and(|p| !p.done)
+        })
     }
 
     fn ensure_anim_timer(&mut self, loop_handle: &LoopHandle<State>) {
@@ -824,6 +843,25 @@ impl State {
         }) {
             Ok(_) => self.anim_timer_active = true,
             Err(e) => eprintln!("okibi: animation timer: {e}"),
+        }
+    }
+
+    /// Runs the effect clock only while an effect can draw. One clock serves all effects, so the compositor repaints
+    /// once per tick.
+    fn ensure_effect_timer(&mut self, loop_handle: &LoopHandle<State>) {
+        if self.effect_timer_active || !self.layers.values().any(Layer::can_draw_effect) {
+            return;
+        }
+        match loop_handle.insert_source(Timer::immediate(), |_, _, state: &mut State| {
+            state.effect_timer_active = state.layers.values().any(Layer::can_draw_effect);
+            if !state.effect_timer_active {
+                return TimeoutAction::Drop;
+            }
+            state.tick();
+            TimeoutAction::ToDuration(EFFECT_INTERVAL)
+        }) {
+            Ok(_) => self.effect_timer_active = true,
+            Err(e) => eprintln!("okibi: effect timer: {e}"),
         }
     }
 
@@ -916,7 +954,7 @@ impl State {
                 }
             }
         }
-        next_deadline
+        next_deadline.filter(|_| self.has_active_animation())
     }
 
     fn render_animation_frame(&mut self, key: u64, anim: &Animation, target: usize) -> Result<bool, String> {
@@ -1067,22 +1105,7 @@ impl State {
 
     fn tick(&mut self) {
         let now = Instant::now();
-        let keys: Vec<u64> = self
-            .layers
-            .iter()
-            .filter_map(|(k, l)| {
-                if l.kind.is_effect()
-                    && l.configured.is_some()
-                    && !l.needs_attach
-                    && !l.awaiting_frame
-                    && l.frame.as_ref().is_some_and(|f| !f.stopped)
-                {
-                    Some(*k)
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let keys: Vec<u64> = self.layers.iter().filter_map(|(k, l)| l.can_draw_effect().then_some(*k)).collect();
         let max_fps = self.config.max_fps.clamp(1, 15);
         for key in keys {
             let (output_id, logical, effect_index, theme, n, start, buf_size) = {
@@ -1412,25 +1435,18 @@ pub fn run_app(pack_override: Option<String>) -> Result<(), String> {
         })
         .map_err(|e| format!("signal source: {e}"))?;
 
-    let interval = Duration::from_secs_f64(1.0 / 15.0);
-    let timer = Timer::from_duration(interval);
-    loop_handle
-        .insert_source(timer, move |_, _, state: &mut State| {
-            state.tick();
-            TimeoutAction::ToDuration(interval)
-        })
-        .map_err(|e| format!("timer source: {e}"))?;
-
     WaylandSource::new(conn.clone(), event_queue)
         .insert(loop_handle.clone())
         .map_err(|e| format!("Wayland source: {e}"))?;
 
     state.sync();
     state.ensure_anim_timer(&loop_handle);
+    state.ensure_effect_timer(&loop_handle);
     while state.running {
         event_loop.dispatch(None, &mut state).map_err(|e| format!("event loop: {e}"))?;
         state.sync();
         state.ensure_anim_timer(&loop_handle);
+        state.ensure_effect_timer(&loop_handle);
     }
     if std::env::var_os("OKIBI_ANIM_STATS").is_some() {
         for o in state.outputs.values() {

@@ -1,3 +1,4 @@
+pub mod batch;
 pub mod builtins;
 pub mod compile;
 pub mod lexer;
@@ -53,12 +54,36 @@ pub enum Op {
     Jump(usize),
     JumpIfFalse(usize),
     JumpIfTrue(usize),
-    IncJumpIfLt { slot: usize, end_slot: usize, target: usize },
-    Call { func: usize, argc: usize },
-    Builtin { func: Builtin, argc: usize },
-    Tex { tex: usize, channel: usize },
-    TexDim { tex: usize, width: bool },
-    Param { index: usize },
+    IncJumpIfLt {
+        slot: usize,
+        end_slot: usize,
+        target: usize,
+    },
+    /// `Load(slot)` at the head of a loop that `batch` can run; `inc` is its `IncJumpIfLt`.
+    LoopStart {
+        slot: usize,
+        end_slot: usize,
+        inc: usize,
+    },
+    Call {
+        func: usize,
+        argc: usize,
+    },
+    Builtin {
+        func: Builtin,
+        argc: usize,
+    },
+    Tex {
+        tex: usize,
+        channel: usize,
+    },
+    TexDim {
+        tex: usize,
+        width: bool,
+    },
+    Param {
+        index: usize,
+    },
     Return,
     Pop,
 }

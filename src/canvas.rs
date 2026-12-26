@@ -70,7 +70,8 @@ impl Canvas {
     }
 
     pub fn plot(&mut self, x: f32, y: f32, r: f32, g: f32, b: f32, a: f32) {
-        if !x.is_finite() || !y.is_finite() {
+        // Most pixels of a typical effect are transparent.
+        if !x.is_finite() || !y.is_finite() || a <= 0.0 {
             return;
         }
         self.over_pixel(x.floor() as i64, y.floor() as i64, r, g, b, a);

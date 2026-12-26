@@ -1,4 +1,5 @@
 use crate::canvas::Canvas;
+use crate::kaze::batch;
 use crate::kaze::builtins::{call_canvas, Texture};
 use crate::kaze::{Instr, KazeError, Op, Program};
 use crate::wallpaper::Background;
@@ -39,6 +40,8 @@ pub fn execute(
     let mut current = Frame { func: program.entry, ip: 0, locals, stack: Vec::with_capacity(16) };
     let mut call_stack: Vec<Frame> = Vec::with_capacity(8);
     let mut steps: u64 = 0;
+    let mut scratch = batch::Scratch::default();
+    let res = batch::Resources { background, textures, params };
     let file = program.file.as_str();
     loop {
         let func = &program.functions[current.func];
@@ -63,6 +66,20 @@ pub fn execute(
             Op::Load(slot) => {
                 let v = current.locals.get(slot).copied().unwrap_or(0.0);
                 current.stack.push(v);
+            }
+            Op::LoopStart { slot, end_slot, inc } => {
+                let head = (current.ip - 1, inc);
+                let locals = &mut current.locals;
+                // This instruction is already counted, and is also the first one of the first iteration.
+                let budget = max_steps - steps + 1;
+                let used = batch::run(&func.code, head, (slot, end_slot), locals, &mut scratch, canvas, &res, budget);
+                steps += used;
+                if used > 0 && current.locals[slot] >= current.locals[end_slot] {
+                    steps -= 1;
+                    current.ip = inc + 1;
+                    continue;
+                }
+                current.stack.push(current.locals[slot]);
             }
             Op::Store(slot) => {
                 let v = pop(&mut current.stack);
