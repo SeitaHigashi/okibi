@@ -1,54 +1,57 @@
 # AGENTS.md
 
-Okibi（熾火）は Hyprland の背景を描く Wayland のネイティブアプリです。静止画の壁紙（全画面）と、小さい矩形で動くエフェクトを 1 つの Rust バイナリで描きます。設計は `docs/design.md`、エフェクト言語はその 5 節にあります。
+[日本語](AGENTS_jp.md)
 
-## 今の状態
+Okibi (熾火, "glowing embers") is a native Wayland app that draws the Hyprland background. A single Rust binary draws still wallpapers (full screen) and effects that move inside small rectangles. The design is in `docs/design.md`; the effect language is in section 5 of that document.
 
-設計と v1 の実装が終わっています。さらに kaze で書くプログラマブルなアニメーション壁紙（内部解像度＋wp_viewporter＋差分キャッシュ再生）も実装済みです。`src/` に CLI、config、pack、theme、animation、wallpaper、canvas、kaze（字句・構文・コンパイル・VM・組み込み）、wayland（layer-shell・shm・出力・viewporter・シグナル）、`examples/kumiko/` と `examples/flow/` に見本パック、`tests/` に kaze・pack・CLI/render・animation のテストがあります。
+## Current state
 
-## コマンド
+The design and the v1 implementation are done. Programmable animated wallpapers written in kaze (internal resolution + wp_viewporter + delta-cache playback) are also implemented. `src/` has the CLI, config, pack, theme, animation, wallpaper, canvas, kaze (lexer, parser, compiler, VM, builtins) and wayland (layer-shell, shm, outputs, viewporter, signals); `examples/kumiko/` and `examples/flow/` have sample packs; `tests/` has tests for kaze, packs, CLI/render and animation.
 
-ビルドには Nix の開発シェルを使うので、nix develop --command を前に付けます。
+## Commands
+
+Builds use the Nix development shell, so prefix commands with `nix develop --command`.
 
 ~~~bash
 nix develop --command cargo build
 nix develop --command cargo test
-nix develop --command cargo clippy --all-targets     # 警告ゼロを保つ
-nix develop --command cargo fmt                      # 幅 120（rustfmt.toml）
+nix develop --command cargo clippy --all-targets     # keep at zero warnings
+nix develop --command cargo fmt                      # width 120 (rustfmt.toml)
 nix develop --command cargo run -- run --pack x.okb
 nix develop --command cargo run -- pack examples/kumiko -o kumiko.okb
 nix develop --command cargo run -- render kumiko.okb --effect lantern --size 480x270 --t 0.5 -o f.png
 ~~~
 
-## 決めごと
+## Rules
 
-- 静止画の壁紙（background レイヤー `okibi-bg`）は、起動・出力の変更・テーマの変更のときだけ commit する。毎フレーム描き直さない。kaze 壁紙プログラムは内部解像度のフレームを差分キャッシュして、delta 更新だけでフレームごとに commit する（cover は wp_viewporter で拡大）。
-- 動くのはエフェクトの小さいレイヤー（bottom、`okibi-fx-<name>`）だけ。レイヤーを動かす・リサイズしない（Hyprland は commit ごとにレイヤー矩形全体を damage にする）。
-- エフェクトの fps は 15 が上限。大きくする変更はしない。内部解像度は `scale` で下げる。kaze 壁紙プログラムの fps は 30 が上限。
-- 動く surface は `wl_surface.frame` の done を待ってから次を描く（見えない間は描かない）。Hyprland はレイヤー自身には隠れていても done を返すので、動くものは必ず desync subsurface に描く。
-- 描画は wl_shm のソフトウェア描画。壁紙は XRGB8888、エフェクトは ARGB8888 premultiplied。GPU（dmabuf, Vulkan, OpenGL）は使わない。
-- 入力は受けない（keyboard_interactivity = None、input region は空）。`exclusive_zone` は -1、位置は margin。
-- blur の layerrule を okibi のレイヤーに付けない。
-- パック `.okb` は信頼できない入力。展開サイズ・エントリ数・パス（相対、`..` なし）・画像の大きさ・kaze 壁紙プログラムのフレーム数/画素数を検証してから使う。パックをディスクに展開しない（kaze 壁紙の再生用デルタキャッシュは `~/.cache/okibi/wall-v1-*.bin` に置く）。ネットワークは使わない。
-- エフェクトのエラーでプロセスを落とさない。そのエフェクトだけ止めて、壁紙と他のエフェクトは残す。エラーは `ファイル:行:列` で出す。
-- kaze は決定的。フレーム間で状態を持たない。出力は (t, w, h, params, テクスチャ, 壁紙) だけで決まる。乱数は hash1 / hash2 だけ。
-- kaze の組み込み（hash, noise, fbm）の値を変えたらテストの期待値も直す（仕様の一部）。
-- 見た目・性能を変えたら実機で確かめる: `hyprctl layers` にレイヤーが出るか、`grim` で撮る、`top -p $(pgrep okibi)` で CPU。
+- Commit a still wallpaper (background layer `okibi-bg`) only at startup, when an output changes, or when the theme changes. Never redraw it every frame. For a kaze wallpaper program, delta-cache the frames at the internal resolution and commit each frame with delta updates only (cover is scaled up by wp_viewporter).
+- Only the small effect layers (bottom, `okibi-fx-<name>`) move. Do not move or resize a layer (Hyprland damages the layer's whole rectangle on every commit).
+- Effects are capped at 15 fps. Do not raise the cap. Lower the internal resolution with `scale`. kaze wallpaper programs are capped at 30 fps.
+- A moving surface waits for the `wl_surface.frame` done event before drawing the next frame (nothing is drawn while it is not visible). Hyprland returns done for the layer itself even when it is hidden, so always draw moving content on a desync subsurface.
+- Drawing is software rendering into wl_shm. Wallpapers are XRGB8888; effects are ARGB8888 premultiplied. Do not use the GPU (dmabuf, Vulkan, OpenGL).
+- Take no input (keyboard_interactivity = None, empty input region). `exclusive_zone` is -1; position with margin.
+- Do not apply a blur layerrule to okibi's layers.
+- A `.okb` pack is untrusted input. Validate the unpacked size, entry count, paths (relative, no `..`), image dimensions, and the kaze wallpaper program's frame and pixel counts before using it. Never unpack a pack to disk (the playback delta cache for kaze wallpapers goes in `~/.cache/okibi/wall-v1-*.bin`). Do not use the network.
+- An effect error must not bring down the process. Stop only that effect; keep the wallpaper and the other effects. Report errors as `file:line:column`.
+- kaze is deterministic. It keeps no state between frames. Output depends only on (t, w, h, params, textures, wallpaper). The only randomness is hash1 / hash2.
+- If you change the values of kaze builtins (hash, noise, fbm), update the expected values in the tests too (they are part of the specification).
+- The English documents are the source of truth. When you change `README.md`, `AGENTS.md` or `docs/*.md`, update the Japanese version (`*_jp.md`) in the same change.
+- If you change the visuals or performance, check on a real machine: that the layers appear in `hyprctl layers`, a `grim` screenshot, and CPU with `top -p $(pgrep okibi)`.
 
-## 構成（予定）
+## Layout (planned)
 
 ~~~text
-src/main.rs        CLI（run / pack / check / render）
+src/main.rs        CLI (run / pack / check / render)
 src/config.rs      ~/.config/okibi/config.toml
-src/pack.rs        .okb の読み書きと検証（tar + zstd、メモリ上で読む）
-src/wayland/       接続、layer-shell、shm バッファ、出力（xdg-output, scale）
-src/render/        壁紙の復号・fit・拡縮、キャンバス
-src/kaze/          エフェクト言語の字句・構文・バイトコード・VM・組み込み
-examples/kumiko/   見本パックの素材
-docs/design.md     設計書
-docs/kaze-guide.md  ユーザーガイド（パック・theme.toml・kaze・CLI）
+src/pack.rs        reading, writing and validating .okb (tar + zstd, read in memory)
+src/wayland/       connection, layer-shell, shm buffers, outputs (xdg-output, scale)
+src/render/        wallpaper decoding, fit, scaling; canvas
+src/kaze/          effect language: lexer, parser, bytecode, VM, builtins
+examples/kumiko/   sample pack assets
+docs/design.md     design document
+docs/kaze-guide.md  user guide (packs, theme.toml, kaze, CLI)
 ~~~
 
-## 決めていないこと
+## Undecided
 
-- awww を置き換える手順（導入のときに決める）
+- How to replace awww (to be decided at adoption time)

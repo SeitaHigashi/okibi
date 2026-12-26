@@ -1,21 +1,23 @@
-# kaze guide — パックと kaze の書き方
+# kaze guide: writing packs and kaze
 
-Okibi の `.okb` パックを作るためのユーザーガイドです。`theme.toml` の全項目、kaze 言語の文法と組み込み関数、静止画壁紙・kaze 壁紙プログラム・エフェクトの書き方、CLI と検証ルールをまとめています。設計の背景は `docs/design.md` を参照してください。
+[日本語](kaze-guide_jp.md)
+
+This is the user guide for making Okibi `.okb` packs. It covers every `theme.toml` field, the grammar and builtin functions of the kaze language, how to write still wallpapers, kaze wallpaper programs and effects, the CLI, and the validation rules. For the background to the design, see `docs/design.md`.
 
 ---
 
-## 1. クイックスタート
+## 1. Quick start
 
-作業ディレクトリの例:
+An example working directory:
 
 ```text
 mytheme/
 ├── theme.toml
-├── wallpaper.png          # 静止画壁紙（png / jpeg / webp）
+├── wallpaper.png          # still wallpaper (png / jpeg / webp)
 ├── textures/
-│   └── glow.png           # 任意のテクスチャ
+│   └── glow.png           # optional texture
 └── effects/
-    └── lantern.kaze       # 任意のエフェクト
+    └── lantern.kaze       # optional effect
 ```
 
 `theme.toml`:
@@ -66,111 +68,111 @@ fn frame(t, w, h) {
 }
 ```
 
-コマンド（プロジェクトルートで実行）:
+Commands (run from the project root):
 
 ```bash
-# パック作成（検証と kaze のコンパイルも同時に行う）
+# Make a pack (also validates it and compiles the kaze code)
 nix develop --command cargo run --release -- pack path/to/mytheme -o mytheme.okb
 
-# 検証とコンパイル結果の確認
+# Validate and show the compile results
 nix develop --command cargo run --release -- check mytheme.okb
 
-# エフェクトの 1 フレームを PNG に描く
+# Render one frame of an effect to a PNG
 nix develop --command cargo run --release -- render mytheme.okb \
   --effect lantern --size 480x270 --t 0.5 -o frame.png
 
-# 実機で動かす（Wayland / Hyprland が必要）
+# Run it for real (needs Wayland / Hyprland)
 nix develop --command cargo run --release -- run --pack mytheme.okb
 ```
 
-`pack` を `-o` なしで実行すると、`<dir>.okb` に出力されます（例: `examples/flow` → `examples/flow.okb`）。
+Without `-o`, `pack` writes to `<dir>.okb` (for example, `examples/flow` → `examples/flow.okb`).
 
 ---
 
-## 2. パック（`.okb`）の仕組み
+## 2. How packs (`.okb`) work
 
-- 中身は **POSIX tar を zstd（レベル 19）で圧縮**した 1 ファイル。
-- 読み込みはメモリ上で行い、ディスクへ展開しない。
-- `theme.toml` は必須。その他のファイルは `theme.toml` から相対パスで参照する。
-- `okibi pack` / `okibi check` / `okibi run` はすべて同じ検証を通る。
-- アニメーション壁紙の再生用キャッシュだけは `~/.cache/okibi/wall-v1-*.bin` に置く（パックの展開ではない。消しても次回再生成される）。
+- A pack is a single file: a **POSIX tar compressed with zstd (level 19)**.
+- It is read in memory and never unpacked to disk.
+- `theme.toml` is required. Other files are referenced from `theme.toml` by relative path.
+- `okibi pack`, `okibi check` and `okibi run` all go through the same validation.
+- Only the playback cache for animated wallpapers is written to disk, at `~/.cache/okibi/wall-v1-*.bin` (it is not an unpacked pack, and it is regenerated next time if deleted).
 
-### 2.1 検証の上限
+### 2.1 Validation limits
 
-| 項目 | 上限 |
+| Item | Limit |
 | --- | --- |
-| 圧縮ファイル | 64 MiB |
-| 展開後 | 512 MiB |
-| tar エントリ数 | 256 |
-| 1 ファイル | 64 MiB |
-| パス | 相対のみ、`..` なし、通常ファイルのみ、UTF-8 |
-| 画像 | 1 辺 16384 px まで、復号後 256 MiB まで |
-| エフェクト | 16 個まで、ソース 64 KiB まで |
-| 壁紙プログラム | ソース 64 KiB まで、fps 1〜30、600 フレームまで、フレーム数 × キャンバス画素数は 4K（3840×2160）× 600 フレームまで、圧縮後の差分 1 GiB まで |
-| `format` | `1` のみ |
-| `max_steps` | 1〜16,000,000（既定 4,000,000） |
+| Compressed file | 64 MiB |
+| Unpacked | 512 MiB |
+| tar entries | 256 |
+| Single file | 64 MiB |
+| Paths | Relative only, no `..`, regular files only, UTF-8 |
+| Images | Up to 16384 px per side, up to 256 MiB decoded |
+| Effects | Up to 16, source up to 64 KiB each |
+| Wallpaper program | Source up to 64 KiB, 1 to 30 fps, up to 600 frames, frames × canvas pixels up to 4K (3840×2160) × 600 frames, compressed deltas up to 1 GiB |
+| `format` | `1` only |
+| `max_steps` | 1 to 16,000,000 (default 4,000,000) |
 
-画像は PNG / JPEG / WebP（静止画）に対応しています。アニメーション WebP / GIF のデコーダはありません。壁紙のアニメーションは kaze の壁紙プログラムで書きます。
+Images can be PNG, JPEG or WebP (still). There is no decoder for animated WebP / GIF. Write animated wallpapers as kaze wallpaper programs.
 
 ---
 
-## 3. `theme.toml` リファレンス
+## 3. `theme.toml` reference
 
-### 3.1 トップレベル
+### 3.1 Top level
 
 ```toml
-format = 1            # 必須。1 のみ
-name = "kumiko"       # 必須。空でないこと
-version = "1.0"       # 任意（既定は空文字）
+format = 1            # required; only 1
+name = "kumiko"       # required; must not be empty
+version = "1.0"       # optional (default: empty string)
 ```
 
 ### 3.2 `[wallpaper]`
 
-壁紙は **静止画 `file`** か **kaze プログラム `program`** のどちらか一方です。両方指定したり、どちらも無い場合はエラーになります。
+A wallpaper is either a **still image, `file`**, or a **kaze program, `program`**. Specifying both, or neither, is an error.
 
-#### 静止画壁紙
+#### Still wallpaper
 
 ```toml
 [wallpaper]
-file = "wallpaper.png"   # 必須。png / jpeg / 静止 webp
-fit = "cover"            # cover | contain | center | tile（既定 cover）
-backdrop = "#101014"     # contain / center の余白色（既定 #000000）
+file = "wallpaper.png"   # required; png / jpeg / still webp
+fit = "cover"            # cover | contain | center | tile (default cover)
+backdrop = "#101014"     # margin color for contain / center (default #000000)
 ```
 
-- `file` 形式では `size` / `fps` / `duration` / `max_steps` / `params` は指定できません（エラー）。
+- With `file`, you cannot specify `size` / `fps` / `duration` / `max_steps` / `params` (error).
 - `fit`:
-  - `cover`: 出力を覆うように拡縮し、はみ出しを中央で切る
-  - `contain`: 全体が収まるように拡縮し、余白を `backdrop` で埋める
-  - `center`: 原寸のまま中央に置き、はみ出しを切る
-  - `tile`: 原寸でタイル状に繰り返す
-- `backdrop` は `#RRGGBB` または `#RRGGBBAA`。
+  - `cover`: scale to cover the output and crop the overflow around the center
+  - `contain`: scale to fit entirely inside and fill the margins with `backdrop`
+  - `center`: place at original size in the center and crop the overflow
+  - `tile`: repeat at original size as tiles
+- `backdrop` is `#RRGGBB` or `#RRGGBBAA`.
 
-#### kaze 壁紙プログラム（アニメーション）
+#### kaze wallpaper program (animated)
 
 ```toml
 [wallpaper]
-program = "wallpaper.kaze" # kaze のソース。エントリは frame(t, w, h)
-size = [480, 270]          # 任意。kaze のキャンバスサイズ（内部解像度）
+program = "wallpaper.kaze" # kaze source; the entry point is frame(t, w, h)
+size = [480, 270]          # optional; kaze canvas size (internal resolution)
 fit = "cover"              # cover | contain | center | tile
 backdrop = "#101014"
-fps = 30                   # 任意。1〜30（既定 30）
-duration = 10.0            # 任意。1 ループの秒数（既定 10.0）
-max_steps = 16000000       # 任意。既定 4,000,000、上限 16,000,000
+fps = 30                   # optional; 1 to 30 (default 30)
+duration = 10.0            # optional; seconds per loop (default 10.0)
+max_steps = 16000000       # optional; default 4,000,000, maximum 16,000,000
 
 [wallpaper.params]
 speed = 0.5
 ```
 
-- フレーム数は `round(duration * fps)`。1〜600 の範囲。再生は常にループ（無限）。
-- `size` は kaze に渡る `w`, `h`。省略時は出力バッファの画素数が渡される。
-- **cover + `size` あり**のときは、フレームを内部解像度のまま差分キャッシュし、`wp_viewporter` で出力全体へ拡大する（一番軽い経路）。それ以外は出力画素サイズへ fit・Lanczos3 拡縮したフレームを準備する。
-- 各フレームは `t = n / fps`（n = 0..frames-1）で描かれる。ループが滑らかになるよう、`t` について周期的な式（`sin` / `cos` と `TAU * t / duration` など）にするのがおすすめ。
-- 描画は `backdrop` の上に合成される。`clear` せずに描いても余白は `backdrop` になる。
-- 初回にフレームを生成して差分キャッシュ（`~/.cache/okibi/wall-v1-<hash>.bin`）を作る。以後の起動はキャッシュを読むだけ。
-- `duration * fps` が 600 を超える場合や、`size` の総画素数（`size.w * size.h * frames`）が 4K（3840×2160）× 600 フレーム分を超える場合はエラー。圧縮後の差分が 1 GiB を超える場合も、準備の途中でエラーになる。重い壁紙は `size`、`fps`、`duration` を下げる。
-- プログラムのコンパイルエラーや `frame` の実行時エラー（予算超過など）は `ファイル:行:列` 付きで報告される。
-- 壁紙プログラムでは `w`, `h` がキャンバスサイズ、`t` が秒（`n / fps`）。`bg_*` は背景が無いので 0 を返す。
-- エフェクトの `bg_*` が読む壁紙配列は、アニメーション中は最初のフレームのまま。
+- The number of frames is `round(duration * fps)`, in the range 1 to 600. Playback always loops (forever).
+- `size` is the `w`, `h` passed to kaze. If omitted, the pixel size of the output buffer is passed.
+- With **cover and `size`**, frames are delta-cached at the internal resolution and scaled up to the whole output by `wp_viewporter` (the lightest path). Otherwise, frames are prepared with fit and Lanczos3 scaling at the output's pixel size.
+- Each frame is drawn with `t = n / fps` (n = 0..frames-1). For a smooth loop, use expressions that are periodic in `t` (such as `sin` / `cos` of `TAU * t / duration`).
+- Drawing is composited over `backdrop`. If you draw without `clear`, the uncovered area shows `backdrop`.
+- The first run generates the frames and writes the delta cache (`~/.cache/okibi/wall-v1-<hash>.bin`). Later starts only read the cache.
+- It is an error if `duration * fps` exceeds 600, or if the total pixel count of `size` (`size.w * size.h * frames`) exceeds 4K (3840×2160) × 600 frames. If the compressed deltas exceed 1 GiB, preparation also fails partway through. For heavy wallpapers, lower `size`, `fps` or `duration`.
+- Compile errors in the program and runtime errors in `frame` (such as exceeding the budget) are reported with `file:line:column`.
+- In a wallpaper program, `w`, `h` are the canvas size and `t` is in seconds (`n / fps`). `bg_*` returns 0 because there is no background.
+- The wallpaper array read by `bg_*` in effects stays at the first frame during the animation.
 
 ### 3.3 `[[texture]]`
 
@@ -180,56 +182,56 @@ name = "glow"
 file = "textures/glow.png"
 ```
 
-- 名前は空でなく一意。kaze から `tex_r("glow", u, v)` などで参照する。
-- 複数指定できる。画像の検証は壁紙と同じ上限。
+- The name must be non-empty and unique. Refer to it from kaze with `tex_r("glow", u, v)` and so on.
+- You can specify more than one. Images are validated against the same limits as wallpapers.
 
 ### 3.4 `[[effect]]`
 
 ```toml
 [[effect]]
-name = "lantern"           # ASCII 英数字・-・_、64 文字まで、一意
+name = "lantern"           # ASCII letters, digits, - and _; up to 64 characters; unique
 source = "effects/lantern.kaze"
-anchor = "bottom-right"    # top / bottom / left / right の 1〜2 方向（- で連結）
-margin = [48, 48]          # [水平, 垂直] の logical px（既定 [0, 0]）
-size = [480, 270]          # レイヤーの logical px（必須、0 不可）
-scale = 0.5                # 内部解像度の倍率 0.25〜1.0（既定 1.0）
-fps = 15                   # 1〜60（既定 15）※実行時は 15fps が上限
-max_steps = 4000000        # 任意。既定 4,000,000、上限 16,000,000
+anchor = "bottom-right"    # 1 or 2 of top / bottom / left / right (joined with -)
+margin = [48, 48]          # [horizontal, vertical] in logical px (default [0, 0])
+size = [480, 270]          # logical px of the layer (required; 0 not allowed)
+scale = 0.5                # internal resolution factor, 0.25 to 1.0 (default 1.0)
+fps = 15                   # 1 to 60 (default 15); capped at 15 fps at runtime
+max_steps = 4000000        # optional; default 4,000,000, maximum 16,000,000
 
 [effect.params]
 speed = 0.5
 ```
 
-- `anchor` は `top`, `bottom`, `left`, `right` の 1 つ、または直交する 2 つの組み合わせ（`bottom-right`, `top-left` など）。3 方向以上、同じ方向の重複、`top-bottom` のような対向指定はエラー。1 方向だけのときは、指定していない軸は layer-shell が中央に置く。
-- `margin` は出力の端からの距離（logical px）。水平は左右、垂直は上下の anchor 側にだけ効く。
-- バッファの画素数は `round(logical × 出力スケール × scale)`。logical と違うときは `wp_viewporter` で logical サイズへ表示する。
-- `fps` は設定の `max_fps`（既定 15）と 15 の小さい方に制限される。
-- `[effect.params]` は直前の `[[effect]]` に属する TOML テーブル。値は f32。kaze では `param("speed")` で読む。定義されていない名前を `param` に書くとコンパイルエラー。
-- エフェクトのコンパイルエラー・実行時エラーは、そのエフェクトだけを止める。壁紙と他のエフェクトは続く。`pack` はコンパイルエラーがあると失敗し、`check` は全エフェクトの結果を表示する。
+- `anchor` is one of `top`, `bottom`, `left`, `right`, or a combination of two perpendicular ones (`bottom-right`, `top-left`, etc.). Three or more directions, a repeated direction, and opposite directions such as `top-bottom` are errors. With only one direction, layer-shell centers the layer on the unspecified axis.
+- `margin` is the distance from the edge of the output (logical px). The horizontal value applies only to the anchored left/right side, and the vertical value only to the anchored top/bottom side.
+- The buffer's pixel size is `round(logical × output scale × scale)`. If it differs from the logical size, `wp_viewporter` displays it at the logical size.
+- `fps` is limited to the smaller of `max_fps` in the config (default 15) and 15.
+- `[effect.params]` is a TOML table that belongs to the preceding `[[effect]]`. Values are f32. Read them in kaze with `param("speed")`. Using an undefined name in `param` is a compile error.
+- A compile or runtime error in an effect stops only that effect. The wallpaper and the other effects continue. `pack` fails if there is a compile error; `check` shows the results for all effects.
 
-### 3.5 設定ファイル（`~/.config/okibi/config.toml`）
+### 3.5 Config file (`~/.config/okibi/config.toml`)
 
 ```toml
-theme = "kumiko"       # 名前なら ~/.local/share/okibi/themes/kumiko.okb、パスならそのファイル
+theme = "kumiko"       # a name means ~/.local/share/okibi/themes/kumiko.okb; a path means that file
 max_fps = 15
 
 [outputs."DP-1"]
 theme = "kumiko-small"
 ```
 
-- 優先順: `--pack` > `[outputs."出力名"].theme` > `theme`。
-- `SIGUSR1` で設定とパックを読み直す（アニメーションとエフェクトは t = 0 に戻る）。
+- Precedence: `--pack` > `[outputs."<output name>"].theme` > `theme`.
+- `SIGUSR1` reloads the config and the pack (animations and effects go back to t = 0).
 
 ---
 
-## 4. kaze 言語
+## 4. The kaze language
 
-すべての数は **f32** です。真偽は `0` / `1` で表し、`0` 以外が真です。文字列は資源名（テクスチャ名・パラメータ名）にだけ書けます。
+Every number is an **f32**. Booleans are `0` / `1`, and anything other than `0` is true. Strings can only be used for resource names (texture names and parameter names).
 
-### 4.1 コメントとトップレベル
+### 4.1 Comments and top level
 
 ```text
-// 行コメント（行末まで）
+// line comment (to the end of the line)
 
 const TAU = 6.2831853
 const HALF_TAU = TAU / 2
@@ -239,21 +241,21 @@ fn frame(t, w, h) {
 }
 ```
 
-- トップレベルには `const NAME = 式` と `fn name(...) { ... }` だけ。
-- `const` はコンパイル時に評価される数式。数値・他の const・純粋な組み込み（数学・ノイズ）が使える。文字列・ローカル変数・キャンバス系は使えない。
-- **エントリ関数 `fn frame(t, w, h)` が必須**（引数 3 つ）。
-- 関数は最大 64 個。`frame` を含む。組み込み関数と同じ名前の関数は定義できない。
-- 関数の再帰は禁止（コンパイル時に呼び出しグラフを検査）。呼び出しの深さは最大 32。
-- 1 関数の局所変数は最大 64（引数を含む）。
-- 関数は `return 式` で値を返す。末尾まで落ちた場合は 0 を返す。
-- 文の後ろの `;` は省略可能（あってもよい）。
+- The top level contains only `const NAME = expression` and `fn name(...) { ... }`.
+- A `const` is a numeric expression evaluated at compile time. It can use numbers, other consts and pure builtins (math and noise). It cannot use strings, local variables or canvas functions.
+- **The entry function `fn frame(t, w, h)` is required** (3 arguments).
+- Up to 64 functions, including `frame`. You cannot define a function with the same name as a builtin.
+- Recursion is forbidden (the call graph is checked at compile time). The maximum call depth is 32.
+- Up to 64 local variables per function (including arguments).
+- A function returns a value with `return expression`. If it reaches the end, it returns 0.
+- The `;` after a statement is optional.
 
-### 4.2 文
+### 4.2 Statements
 
 ```text
-let x = 1          // 不変変数。再代入はコンパイルエラー
-var y = 2          // 可変変数
-y = y + 1          // 代入
+let x = 1          // immutable variable; reassigning is a compile error
+var y = 2          // mutable variable
+y = y + 1          // assignment
 
 if y > 2 {
     ...
@@ -267,7 +269,7 @@ while y < 10 {
     y = y + 1
 }
 
-for i in 0..10 {   // i = 0, 1, ..., 9（a 以上 b 未満）
+for i in 0..10 {   // i = 0, 1, ..., 9 (from a, up to but not including b)
     if i == 3 {
         continue
     }
@@ -279,110 +281,110 @@ for i in 0..10 {   // i = 0, 1, ..., 9（a 以上 b 未満）
 return y
 ```
 
-- `if` / `while` の条件に括弧は不要（`if (x > 0) { ... }` も可）。
-- ブロック `{ ... }` は必須。ブロック内で宣言した変数はそのブロックの外では見えない。
-- 同じスコープでの変数名の重複宣言はエラー。内側のブロックではシャドーイングできる。
-- `break` / `continue` はループ内でのみ有効。
-- `for i in a..b` は `a` から `b` 未満まで 1 ずつ増える。`i` はループ変数で、内側で代入もできる。
-- 演算子のない式文（`plot(...)` など）も書ける。
+- Conditions of `if` / `while` do not need parentheses (`if (x > 0) { ... }` also works).
+- Blocks `{ ... }` are required. A variable declared in a block is not visible outside it.
+- Declaring the same variable name twice in one scope is an error. Shadowing in an inner block is allowed.
+- `break` / `continue` are valid only inside a loop.
+- `for i in a..b` counts up by 1 from `a` to just below `b`. `i` is the loop variable and can be assigned to inside the loop.
+- Expression statements without an operator (such as `plot(...)`) are also allowed.
 
-### 4.3 式と演算子
+### 4.3 Expressions and operators
 
-- 算術: `+ - * / %`
-  - `%` は床方向の剰余（`-1 % 3 == 2`）。`mod(a, b)` も同じ。
-  - `^` は無い。累乗は `pow(a, b)`。
-- 比較: `== != < <= > >=`（結果は 0 / 1）
-- 論理: `&& || !`（短絡評価、結果は 0 / 1）
-- 単項: `-x`, `!x`
-- 優先順位: 単項 > `* / %` > `+ -` > 比較 > `== !=` > `&&` > `||`。括弧でグループ化できる。
-- 0 除算や `sqrt(-1)` などは f32 の規則どおり（NaN / Inf など）。エラーにはならない。NaN を色に渡した場合は 0 として扱われる。
-- 関数呼び出しは `name(arg1, arg2, ...)`。組み込みは引数の個数がコンパイル時に検査される。
+- Arithmetic: `+ - * / %`
+  - `%` is the floored remainder (`-1 % 3 == 2`). `mod(a, b)` is the same.
+  - There is no `^`. Use `pow(a, b)` for powers.
+- Comparison: `== != < <= > >=` (result is 0 / 1)
+- Logic: `&& || !` (short-circuiting; result is 0 / 1)
+- Unary: `-x`, `!x`
+- Precedence: unary > `* / %` > `+ -` > comparison > `== !=` > `&&` > `||`. Group with parentheses.
+- Division by zero, `sqrt(-1)` and the like follow f32 rules (NaN / Inf, etc.). They are not errors. NaN passed as a color is treated as 0.
+- Function calls are `name(arg1, arg2, ...)`. The number of arguments to a builtin is checked at compile time.
 
-### 4.4 組み込み関数
+### 4.4 Builtin functions
 
-#### 数学
+#### Math
 
-| 関数 | 説明 |
+| Function | Description |
 | --- | --- |
-| `abs(x)` `floor(x)` `ceil(x)` `round(x)` `fract(x)` | 絶対値・切り下げ・切り上げ・四捨五入（`floor(x + 0.5)`）・小数部 |
-| `sqrt(x)` `pow(a, b)` `exp(x)` `log(x)` `log2(x)` | 平方根・累乗・指数・自然対数・2 対数 |
-| `sin(x)` `cos(x)` `tan(x)` `atan(x)` `atan2(y, x)` | 三角関数（ラジアン） |
-| `min(a, b)` `max(a, b)` `clamp(x, lo, hi)` | 最小・最大・範囲制限 |
+| `abs(x)` `floor(x)` `ceil(x)` `round(x)` `fract(x)` | Absolute value, round down, round up, round to nearest (`floor(x + 0.5)`), fractional part |
+| `sqrt(x)` `pow(a, b)` `exp(x)` `log(x)` `log2(x)` | Square root, power, exponential, natural logarithm, base-2 logarithm |
+| `sin(x)` `cos(x)` `tan(x)` `atan(x)` `atan2(y, x)` | Trigonometric functions (radians) |
+| `min(a, b)` `max(a, b)` `clamp(x, lo, hi)` | Minimum, maximum, limit to a range |
 | `mix(a, b, t)` | `a + (b - a) * t` |
-| `step(edge, x)` | `x < edge` なら 0、そうでなければ 1 |
-| `smoothstep(e0, e1, x)` | `x` を `e0..e1` で 0→1 に滑らかに補間 |
+| `step(edge, x)` | 0 if `x < edge`, otherwise 1 |
+| `smoothstep(e0, e1, x)` | Smoothly interpolates 0→1 as `x` goes over `e0..e1` |
 | `sign(x)` | `-1` / `0` / `1` |
-| `mod(a, b)` | 床方向の剰余 |
+| `mod(a, b)` | Floored remainder |
 | `hypot(a, b)` `length(a, b)` | `sqrt(a*a + b*b)` |
 
-#### ノイズ（値は仕様。出力が変わる変更はテストも更新する）
+#### Noise (the values are part of the specification; a change that alters the output must update the tests too)
 
-| 関数 | 説明 |
+| Function | Description |
 | --- | --- |
-| `hash1(n)` | 整数化した `n` の 32bit ハッシュ上位 24bit を 0..1 に写す |
-| `hash2(x, y)` | 2 引数のハッシュ |
-| `noise1(x)` | 1 次元の格子ノイズ（smoothstep 補間） |
-| `noise2(x, y)` | 2 次元の格子ノイズ（4 格子点を smoothstep で補間） |
-| `fbm2(x, y, oct)` | `noise2` を倍率 2・振幅 0.5 で `oct` 回重ねる。`oct` は四捨五入して 1〜8 に丸め、振幅和で正規化 |
+| `hash1(n)` | Maps the top 24 bits of a 32-bit hash of `n`, converted to an integer, to 0..1 |
+| `hash2(x, y)` | Two-argument hash |
+| `noise1(x)` | 1D lattice noise (smoothstep interpolation) |
+| `noise2(x, y)` | 2D lattice noise (smoothstep interpolation between 4 lattice points) |
+| `fbm2(x, y, oct)` | Layers `noise2` `oct` times with frequency factor 2 and amplitude factor 0.5. `oct` is rounded and clamped to 1 to 8, and the result is normalized by the sum of the amplitudes |
 
-#### キャンバス
+#### Canvas
 
-色は `r, g, b, a` とも 0..1（ストレートアルファ）。内部は乗算済み ARGB、描画は source-over。
+Colors are `r, g, b, a`, each 0..1 (straight alpha). Internally the canvas is premultiplied ARGB, and drawing is source-over.
 
-| 関数 | 説明 |
+| Function | Description |
 | --- | --- |
-| `clear(r, g, b, a)` | 全体をその色で置き換える（透明にするなら `clear(0,0,0,0)`） |
-| `plot(x, y, r, g, b, a)` | 画素 `(floor(x), floor(y))` に描く。キャンバス外は捨てる |
-| `rect(x0, y0, x1, y1, r, g, b, a)` | 矩形。`x1, y1` は排他 |
-| `disc(cx, cy, rad, r, g, b, a)` | 円。縁は 1 画素のアンチエイリアス |
-| `line(x0, y0, x1, y1, width, r, g, b, a)` | 線分。`width` は線の太さ、縁は 1 画素のアンチエイリアス |
+| `clear(r, g, b, a)` | Replaces the whole canvas with the color (`clear(0,0,0,0)` for transparent) |
+| `plot(x, y, r, g, b, a)` | Draws the pixel `(floor(x), floor(y))`. Anything outside the canvas is discarded |
+| `rect(x0, y0, x1, y1, r, g, b, a)` | Rectangle. `x1, y1` are exclusive |
+| `disc(cx, cy, rad, r, g, b, a)` | Circle. The edge has 1 pixel of antialiasing |
+| `line(x0, y0, x1, y1, width, r, g, b, a)` | Line segment. `width` is the thickness; the edge has 1 pixel of antialiasing |
 
-これらは値を返さない代わりに `0` を返す。
+These have no meaningful return value; they return `0`.
 
-#### 壁紙
+#### Wallpaper
 
-| 関数 | 説明 |
+| Function | Description |
 | --- | --- |
-| `bg_r(x, y)` `bg_g(x, y)` `bg_b(x, y)` | 壁紙の画素 `(floor(x), floor(y))` の R/G/B を 0..1 で返す。範囲外は 0。座標は出力の画素座標。kaze 壁紙プログラムでは常に 0 |
+| `bg_r(x, y)` `bg_g(x, y)` `bg_b(x, y)` | Returns R/G/B of the wallpaper pixel `(floor(x), floor(y))` as 0..1. Out of range is 0. Coordinates are the output's pixel coordinates. Always 0 in a kaze wallpaper program |
 
-#### テクスチャ
+#### Textures
 
-`[[texture]]` で名前を付けた PNG を参照する。`u, v` は 0..1、双線形補間、端はクランプ。
+These refer to a PNG named in `[[texture]]`. `u, v` are 0..1, with bilinear interpolation and clamped edges.
 
-| 関数 | 説明 |
+| Function | Description |
 | --- | --- |
-| `tex_r("名", u, v)` `tex_g("名", u, v)` `tex_b("名", u, v)` `tex_a("名", u, v)` | 各チャンネルを 0..1 で返す |
-| `tex_w("名")` `tex_h("名")` | テクスチャの幅・高さ（画素数、f32） |
+| `tex_r("name", u, v)` `tex_g("name", u, v)` `tex_b("name", u, v)` `tex_a("name", u, v)` | Returns each channel as 0..1 |
+| `tex_w("name")` `tex_h("name")` | Width and height of the texture (in pixels, f32) |
 
-#### パラメータ
+#### Parameters
 
-| 関数 | 説明 |
+| Function | Description |
 | --- | --- |
-| `param("名")` | `[effect.params]` または `[wallpaper.params]` の値を返す。無い名前はコンパイルエラー |
+| `param("name")` | Returns the value from `[effect.params]` or `[wallpaper.params]`. An unknown name is a compile error |
 
-### 4.5 エラーと予算
+### 4.5 Errors and budget
 
-- コンパイルエラー・実行時エラーは `ファイル:行:列: メッセージ` で stderr に出る。
-- 1 フレームの命令数は `max_steps`（既定 4,000,000、上限 16,000,000）で打ち切られる。超えるとそのフレームは失敗する。
-- 重いループは `max_steps` を上げるか、内部解像度（エフェクトの `scale`、壁紙の `size`）・fps・式を見直す。
-- エフェクトのエラーでプロセスは落ちない。そのエフェクトだけ止まり、壁紙と他のエフェクトは残る。
-- 壁紙プログラムのエラーは `pack` / `check` が失敗させる。実行時はエラーをログしてその出力の壁紙を表示しない。
+- Compile and runtime errors go to stderr as `file:line:column: message`.
+- The number of instructions per frame is cut off at `max_steps` (default 4,000,000, maximum 16,000,000). A frame that exceeds it fails.
+- For heavy loops, raise `max_steps`, or reconsider the internal resolution (`scale` for effects, `size` for wallpapers), the fps and the expressions.
+- An effect error does not bring down the process. Only that effect stops; the wallpaper and the other effects remain.
+- An error in a wallpaper program makes `pack` / `check` fail. At runtime, the error is logged and the wallpaper is not shown on that output.
 
 ---
 
-## 5. 書き方の例
+## 5. Examples
 
-### 5.1 静止画壁紙＋エフェクト
+### 5.1 Still wallpaper + effects
 
-`examples/kumiko/` に完全な見本があります。
+There is a complete sample in `examples/kumiko/`.
 
 - `examples/kumiko/theme.toml`
-- `examples/kumiko/effects/lantern.kaze`: `fbm2` でゆっくり流れる光の帯
-- `examples/kumiko/effects/pulse.kaze`: テクスチャと `disc` / `line` の脈打つ光
+- `examples/kumiko/effects/lantern.kaze`: a band of light drifting slowly with `fbm2`
+- `examples/kumiko/effects/pulse.kaze`: a pulsing light made with a texture and `disc` / `line`
 
-### 5.2 kaze 壁紙プログラム
+### 5.2 kaze wallpaper program
 
-`examples/flow/` に完全な見本があります。静かな格子を `line` で描き、`disc` の灯りを `t` に対して周期的に動かします。
+There is a complete sample in `examples/flow/`. It draws a quiet lattice with `line` and moves lights made with `disc` periodically in `t`.
 
 ```text
 // flow.kaze
@@ -434,56 +436,56 @@ duration = 10
 max_steps = 16000000
 ```
 
-壁紙の描画は静止画より予算を多く使うので、`max_steps` を上げないと `step budget exceeded` になることがあります。
+Drawing a wallpaper uses more budget than a still image, so you may get `step budget exceeded` unless you raise `max_steps`.
 
-### 5.3 電力効率のコツ
+### 5.3 Tips for power efficiency
 
-- 動く面積を小さくする。kaze 壁紙はフレーム間差分だけを再生時に適用するので、**止まっている部分は実質ゼロコスト**になる。静的な背景・格子を描いた上で、小さい光や線だけを動かすのが最も軽い。
-- `size` を出力解像度より小さくする（例: 480×270）。`cover` なら `wp_viewporter` で拡大され、描画・差分・キャッシュ・転送が大幅に減る。
-- 4K の出力でも、ぼんやりした光やグラデーションは小さい `size` のまま拡大するのが一番軽い。合成する GPU の負荷は内部解像度でほとんど変わらず、減るのは CPU と転送量。細い線や文字の輪郭を 1 画素単位で見せたいときだけ `size = [3840, 2160]` にする（`examples/flow` で再生 CPU は約 4 倍、転送する画素は約 49 倍）。
-- `max_steps` の上限は 4K でも 16,000,000 なので、4K の全画素を `for` で回す書き方は予算を超える。4K では `line` / `disc` / `rect` で描き、画素ごとの計算は小さい `size` で行う。
-- 回数や fps を下げる（壁紙は 30fps 上限、エフェクトは 15fps 上限）。
-- 迷ったら `render --time` で 1 フレームの時間を測る。実機では `top -p $(pgrep okibi)` や `ps -p $(pgrep -x okibi) -o pcpu,rss` で確認する。
+- Keep the moving area small. During playback a kaze wallpaper applies only the differences between frames, so **parts that stand still cost practically nothing**. The lightest approach is to draw a static background or lattice and move only small lights or lines on top of it.
+- Make `size` smaller than the output resolution (for example 480×270). With `cover` it is scaled up by `wp_viewporter`, which greatly reduces drawing, deltas, cache and transfer.
+- Even on a 4K output, soft lights and gradients are lightest when scaled up from a small `size`. The load on the compositing GPU barely changes with the internal resolution; what goes down is CPU and transfer. Use `size = [3840, 2160]` only when you want thin lines or text outlines to be sharp to the pixel (for `examples/flow`, playback CPU is about 4 times higher and about 49 times as many pixels are transferred).
+- The `max_steps` maximum is 16,000,000 even at 4K, so looping over every 4K pixel with `for` exceeds the budget. At 4K, draw with `line` / `disc` / `rect`, and do per-pixel computation at a small `size`.
+- Reduce the number of iterations and the fps (wallpapers are capped at 30 fps, effects at 15 fps).
+- When in doubt, measure the time for one frame with `render --time`. On a real machine, check with `top -p $(pgrep okibi)` or `ps -p $(pgrep -x okibi) -o pcpu,rss`.
 
 ---
 
-## 6. CLI 一覧
+## 6. CLI reference
 
-| コマンド | 説明 |
+| Command | Description |
 | --- | --- |
-| `okibi run [--pack <file.okb>]` | Wayland デーモンとして動く。`--pack` が無ければ設定の theme |
-| `okibi pack <dir> [-o <out.okb>]` | 素材ディレクトリを検証し、kaze をコンパイルして `.okb` を書き出す。`-o` 省略時は `<dir>.okb` |
-| `okibi check <file.okb>` | パックを検証し、壁紙とエフェクトのコンパイル結果を表示する |
-| `okibi render <file.okb> [--effect <名>] --size WxH --t <秒> -o <out.png> [--time]` | Wayland 無しで 1 フレームを PNG に描く。`--effect` 省略時は壁紙。`--time` で描画時間を stderr に出す |
-| `okibi --version` | バージョン表示 |
+| `okibi run [--pack <file.okb>]` | Runs as a Wayland daemon. Without `--pack`, uses the theme from the config |
+| `okibi pack <dir> [-o <out.okb>]` | Validates an asset directory, compiles the kaze code and writes a `.okb`. Without `-o`, writes `<dir>.okb` |
+| `okibi check <file.okb>` | Validates a pack and shows the compile results for the wallpaper and the effects |
+| `okibi render <file.okb> [--effect <name>] --size WxH --t <seconds> -o <out.png> [--time]` | Renders one frame to a PNG without Wayland. Without `--effect`, renders the wallpaper. `--time` prints the drawing time to stderr |
+| `okibi --version` | Shows the version |
 
-`run` 中のシグナル:
+Signals during `run`:
 
-- `SIGUSR1`: 設定とパックを読み直す（フレーム番号は 0 に戻る）
-- `SIGTERM` / `SIGINT`: 終了
+- `SIGUSR1`: reload the config and the pack (the frame number goes back to 0)
+- `SIGTERM` / `SIGINT`: quit
 
 ---
 
-## 7. トラブルシューティング
+## 7. Troubleshooting
 
-| 症状 | 確認すること |
+| Symptom | What to check |
 | --- | --- |
-| `invalid pack: ...` | パックの上限超過、`format != 1`、パスの不正、参照ファイルの欠落 |
-| `ファイル:行:列: unknown texture 'x'` | `[[texture]] name = "x"` があるか、`tex_r("x", ...)` の第 1 引数が文字列か |
-| `ファイル:行:列: unknown parameter 'x'` | そのエフェクト/壁紙の `params` テーブルに `x` があるか |
-| `ファイル:行:列: step budget exceeded` | ループが重い。`max_steps` を上げるか `scale` / `size` / fps を下げる |
-| `ファイル:行:列: recursive call ...` | 関数の再帰呼び出しをやめる |
-| エフェクトが表示されない | `check` でコンパイルエラーを確認。実行時のエラーは stderr に出る |
-| 壁紙が真っ暗・表示されない | `okibi check` と `render`（`--effect` なし）で壁紙プログラムを確認。背景レイヤーは出力ごとに作られる |
-| CPU が高い | `size` を下げる、静的部分を増やして差分を減らす、fps を下げる。キャッシュを消すと初回だけ生成が走る |
-| キャッシュが古い | `rm -f ~/.cache/okibi/wall-v1-*.bin` で消すと次回再生成 |
-| `wp_viewporter` / `zwlr_layer_shell_v1` が無い | Hyprland など wlr-layer-shell 対応コンポジタで実行する |
+| `invalid pack: ...` | The pack exceeds a limit, `format != 1`, an invalid path, or a missing referenced file |
+| `file:line:column: unknown texture 'x'` | Whether there is a `[[texture]] name = "x"`, and whether the first argument of `tex_r("x", ...)` is a string |
+| `file:line:column: unknown parameter 'x'` | Whether `x` is in the `params` table of that effect or wallpaper |
+| `file:line:column: step budget exceeded` | The loop is heavy. Raise `max_steps`, or lower `scale` / `size` / fps |
+| `file:line:column: recursive call ...` | Remove the recursive function call |
+| An effect does not appear | Check for compile errors with `check`. Runtime errors go to stderr |
+| The wallpaper is black or does not appear | Check the wallpaper program with `okibi check` and `render` (without `--effect`). A background layer is created per output |
+| High CPU | Lower `size`, make more of the picture static to shrink the deltas, or lower the fps. If you delete the cache, generation runs once on the next start |
+| Stale cache | Delete it with `rm -f ~/.cache/okibi/wall-v1-*.bin`; it is regenerated next time |
+| `wp_viewporter` / `zwlr_layer_shell_v1` is missing | Run on a compositor that supports wlr-layer-shell, such as Hyprland |
 
 ---
 
-## 8. 参考ファイル
+## 8. Reference files
 
-- `docs/design.md`: 設計の全体像、性能計測、v2 以降の予定
-- `examples/kumiko/`: 静止画壁紙、テクスチャ、2 種類のエフェクト
-- `examples/flow/`: kaze 壁紙プログラムの見本
-- `tests/kaze.rs`, `tests/cli.rs`: 言語仕様・CLI・描画の期待値（仕様の一部）
+- `docs/design.md`: overall design, performance measurements, plans for v2 and later
+- `examples/kumiko/`: still wallpaper, texture, two kinds of effects
+- `examples/flow/`: sample kaze wallpaper program
+- `tests/kaze.rs`, `tests/cli.rs`: expected values for the language specification, the CLI and rendering (part of the specification)
