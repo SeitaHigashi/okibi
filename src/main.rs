@@ -1,17 +1,17 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use tokiwa::config::Config;
-use tokiwa::pack::{Pack, PackError};
-use tokiwa::theme::LoadedTheme;
+use okibi::config::Config;
+use okibi::pack::{Pack, PackError};
+use okibi::theme::LoadedTheme;
 
 const USAGE: &str = "\
 Usage:
-  tokiwa run [--pack <file.tkp>]
-  tokiwa pack <dir> [-o <out.tkp>]
-  tokiwa check <file.tkp>
-  tokiwa render <file.tkp> [--effect <name>] --size WxH --t <seconds> -o <out.png> [--time]
-  tokiwa --version
+  okibi run [--pack <file.okb>]
+  okibi pack <dir> [-o <out.okb>]
+  okibi check <file.okb>
+  okibi render <file.okb> [--effect <name>] --size WxH --t <seconds> -o <out.png> [--time]
+  okibi --version
 ";
 
 fn main() {
@@ -33,7 +33,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "-V" | "--version" => {
-            println!("tokiwa {}", env!("CARGO_PKG_VERSION"));
+            println!("okibi {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         "run" => cmd_run(&args[1..]),
@@ -64,7 +64,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         LoadedTheme::load(Path::new(p), true).map_err(|e| format!("run: {}: {e}", p))?;
     }
     let _ = Config::load_default()?;
-    tokiwa::wayland::run_app(pack_override).map_err(|e| format!("run: {e}"))
+    okibi::wayland::run_app(pack_override).map_err(|e| format!("run: {e}"))
 }
 
 fn cmd_pack(args: &[String]) -> Result<(), String> {
@@ -107,7 +107,7 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
     let compressed = pack.to_compressed().map_err(|e| format!("pack: {e}"))?;
     let out_path: PathBuf = match out {
         Some(o) => PathBuf::from(o),
-        None => dir.with_extension("tkp"),
+        None => dir.with_extension("okb"),
     };
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {

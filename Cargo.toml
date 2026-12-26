@@ -1,9 +1,11 @@
 [package]
-name = "tokiwa"
+name = "okibi"
 version = "0.1.0"
 edition = "2021"
 description = "Wallpaper and small animated effects for Hyprland"
 publish = false
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/SeitaHigashi/okibi"
 
 [dependencies]
 calloop = "0.13"

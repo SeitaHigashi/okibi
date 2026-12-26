@@ -1,5 +1,5 @@
 {
-  description = "Tokiwa - wallpaper and small animated effects for Hyprland (wlr-layer-shell)";
+  description = "Okibi - wallpaper and small animated effects for Hyprland (wlr-layer-shell)";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 

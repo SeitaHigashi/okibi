@@ -70,19 +70,19 @@ impl Config {
 pub fn config_dir() -> PathBuf {
     if let Ok(x) = std::env::var("XDG_CONFIG_HOME") {
         if !x.is_empty() {
-            return PathBuf::from(x).join("tokiwa");
+            return PathBuf::from(x).join("okibi");
         }
     }
-    home_dir().join(".config/tokiwa")
+    home_dir().join(".config/okibi")
 }
 
 pub fn data_dir() -> PathBuf {
     if let Ok(x) = std::env::var("XDG_DATA_HOME") {
         if !x.is_empty() {
-            return PathBuf::from(x).join("tokiwa");
+            return PathBuf::from(x).join("okibi");
         }
     }
-    home_dir().join(".local/share/tokiwa")
+    home_dir().join(".local/share/okibi")
 }
 
 fn home_dir() -> PathBuf {
@@ -90,16 +90,16 @@ fn home_dir() -> PathBuf {
 }
 
 /// Resolves a theme name or path: an existing path or one containing '/'
-/// is used as-is, otherwise `~/.local/share/tokiwa/themes/<name>.tkp`.
+/// is used as-is, otherwise `~/.local/share/okibi/themes/<name>.okb`.
 pub fn resolve_theme(spec: &str) -> PathBuf {
     let direct = PathBuf::from(spec);
-    if spec.contains('/') || spec.starts_with('.') || spec.ends_with(".tkp") {
+    if spec.contains('/') || spec.starts_with('.') || spec.ends_with(".okb") {
         return direct;
     }
     if direct.is_file() {
         return direct;
     }
-    data_dir().join("themes").join(format!("{spec}.tkp"))
+    data_dir().join("themes").join(format!("{spec}.okb"))
 }
 
 #[cfg(test)]
@@ -122,7 +122,7 @@ theme = "kumiko-small"
         assert_eq!(cfg.theme_for_output(None, None).as_deref(), Some("kumiko"));
         assert_eq!(cfg.theme_for_output(Some("DP-1"), None).as_deref(), Some("kumiko-small"));
         assert_eq!(cfg.theme_for_output(Some("DP-2"), None).as_deref(), Some("kumiko"));
-        assert_eq!(cfg.theme_for_output(Some("DP-1"), Some("x.tkp")).as_deref(), Some("x.tkp"));
+        assert_eq!(cfg.theme_for_output(Some("DP-1"), Some("x.okb")).as_deref(), Some("x.okb"));
     }
 
     #[test]

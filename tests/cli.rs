@@ -3,12 +3,12 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_tokiwa")
+    env!("CARGO_BIN_EXE_okibi")
 }
 
 fn temp_dir(name: &str) -> PathBuf {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("tokiwa-test-{name}-{}-{nanos}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("okibi-test-{name}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -79,13 +79,13 @@ fn frame(t, w, h) {
 }
 "#;
     make_pack_dir(&dir, src);
-    let tkp = dir.join("t.tkp");
+    let okb = dir.join("t.okb");
 
-    let out = Command::new(bin()).args(["pack", dir.to_str().unwrap(), "-o", tkp.to_str().unwrap()]).output().unwrap();
+    let out = Command::new(bin()).args(["pack", dir.to_str().unwrap(), "-o", okb.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "pack failed: {}", String::from_utf8_lossy(&out.stderr));
-    assert!(tkp.exists());
+    assert!(okb.exists());
 
-    let out = Command::new(bin()).args(["check", tkp.to_str().unwrap()]).output().unwrap();
+    let out = Command::new(bin()).args(["check", okb.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "check failed: {}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("theme: t"));
@@ -98,7 +98,7 @@ fn frame(t, w, h) {
         let out = Command::new(bin())
             .args([
                 "render",
-                tkp.to_str().unwrap(),
+                okb.to_str().unwrap(),
                 "--effect",
                 "a",
                 "--size",
@@ -131,10 +131,10 @@ fn frame(t, w, h) {
 fn pack_compile_error_has_location() {
     let dir = temp_dir("compile-error");
     make_pack_dir(&dir, "fn frame(t, w, h) {\n  let x = nope(1)\n}\n");
-    let tkp = dir.join("t.tkp");
-    let out = Command::new(bin()).args(["pack", dir.to_str().unwrap(), "-o", tkp.to_str().unwrap()]).output().unwrap();
+    let okb = dir.join("t.okb");
+    let out = Command::new(bin()).args(["pack", dir.to_str().unwrap(), "-o", okb.to_str().unwrap()]).output().unwrap();
     assert!(!out.status.success());
-    assert!(!tkp.exists());
+    assert!(!okb.exists());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("effects/a.kaze:2:11:"), "stderr: {err}");
     std::fs::remove_dir_all(&dir).unwrap();
@@ -143,7 +143,7 @@ fn pack_compile_error_has_location() {
 #[test]
 fn check_rejects_bad_pack() {
     let dir = temp_dir("bad-pack");
-    let bad = dir.join("bad.tkp");
+    let bad = dir.join("bad.okb");
     std::fs::write(&bad, b"not a pack").unwrap();
     let out = Command::new(bin()).args(["check", bad.to_str().unwrap()]).output().unwrap();
     assert!(!out.status.success());
@@ -158,29 +158,29 @@ fn pack_rejects_bad_theme() {
     make_pack_dir(&dir, "fn frame(t,w,h) { clear(0,0,0,0) }");
     let theme = std::fs::read_to_string(dir.join("theme.toml")).unwrap();
     std::fs::write(dir.join("theme.toml"), theme.replace("format = 1", "format = 2")).unwrap();
-    let tkp = dir.join("t.tkp");
-    let out = Command::new(bin()).args(["pack", dir.to_str().unwrap(), "-o", tkp.to_str().unwrap()]).output().unwrap();
+    let okb = dir.join("t.okb");
+    let out = Command::new(bin()).args(["pack", dir.to_str().unwrap(), "-o", okb.to_str().unwrap()]).output().unwrap();
     assert!(!out.status.success());
-    assert!(!tkp.exists());
+    assert!(!okb.exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn example_pack_builds_and_renders() {
     let dir = temp_dir("example");
-    let tkp = dir.join("kumiko.tkp");
+    let okb = dir.join("kumiko.okb");
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/kumiko");
     let out =
-        Command::new(bin()).args(["pack", manifest.to_str().unwrap(), "-o", tkp.to_str().unwrap()]).output().unwrap();
+        Command::new(bin()).args(["pack", manifest.to_str().unwrap(), "-o", okb.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "pack failed: {}", String::from_utf8_lossy(&out.stderr));
-    let out = Command::new(bin()).args(["check", tkp.to_str().unwrap()]).output().unwrap();
+    let out = Command::new(bin()).args(["check", okb.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "check failed: {}", String::from_utf8_lossy(&out.stderr));
     for effect in ["lantern", "pulse"] {
         let png = dir.join(format!("{effect}.png"));
         let out = Command::new(bin())
             .args([
                 "render",
-                tkp.to_str().unwrap(),
+                okb.to_str().unwrap(),
                 "--effect",
                 effect,
                 "--size",
@@ -231,10 +231,10 @@ max_steps = 100000
 "##,
     )
     .unwrap();
-    let tkp = dir.join("p.tkp");
-    let out = Command::new(bin()).args(["pack", dir.to_str().unwrap(), "-o", tkp.to_str().unwrap()]).output().unwrap();
+    let okb = dir.join("p.okb");
+    let out = Command::new(bin()).args(["pack", dir.to_str().unwrap(), "-o", okb.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "pack failed: {}", String::from_utf8_lossy(&out.stderr));
-    let out = Command::new(bin()).args(["check", tkp.to_str().unwrap()]).output().unwrap();
+    let out = Command::new(bin()).args(["check", okb.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "check failed: {}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("program, 2 frames, 5 fps"), "stdout: {stdout}");
@@ -243,7 +243,7 @@ max_steps = 100000
     for (i, t) in ["0", "0.2"].iter().enumerate() {
         let png = dir.join(format!("w{i}.png"));
         let out = Command::new(bin())
-            .args(["render", tkp.to_str().unwrap(), "--size", "8x4", "--t", t, "-o", png.to_str().unwrap()])
+            .args(["render", okb.to_str().unwrap(), "--size", "8x4", "--t", t, "-o", png.to_str().unwrap()])
             .output()
             .unwrap();
         assert!(out.status.success(), "render failed: {}", String::from_utf8_lossy(&out.stderr));
@@ -256,7 +256,7 @@ max_steps = 100000
 
     // A bad wallpaper program reports file:line:col from pack.
     std::fs::write(dir.join("effects/wall.kaze"), "fn frame(t,w,h) {\n  nope(1)\n}\n").unwrap();
-    let bad = dir.join("bad.tkp");
+    let bad = dir.join("bad.okb");
     let out = Command::new(bin()).args(["pack", dir.to_str().unwrap(), "-o", bad.to_str().unwrap()]).output().unwrap();
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
@@ -269,19 +269,19 @@ max_steps = 100000
 #[test]
 fn flow_example_pack_check_and_render() {
     let dir = temp_dir("flow-example");
-    let tkp = dir.join("flow.tkp");
+    let okb = dir.join("flow.okb");
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/flow");
     let out =
-        Command::new(bin()).args(["pack", manifest.to_str().unwrap(), "-o", tkp.to_str().unwrap()]).output().unwrap();
+        Command::new(bin()).args(["pack", manifest.to_str().unwrap(), "-o", okb.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "pack failed: {}", String::from_utf8_lossy(&out.stderr));
-    let out = Command::new(bin()).args(["check", tkp.to_str().unwrap()]).output().unwrap();
+    let out = Command::new(bin()).args(["check", okb.to_str().unwrap()]).output().unwrap();
     assert!(out.status.success(), "check failed: {}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("program, 300 frames, 30 fps, 480x270"), "stdout: {stdout}");
     for (name, t) in [("a", "0"), ("b", "2.5")] {
         let png = dir.join(format!("{name}.png"));
         let out = Command::new(bin())
-            .args(["render", tkp.to_str().unwrap(), "--size", "64x36", "--t", t, "-o", png.to_str().unwrap()])
+            .args(["render", okb.to_str().unwrap(), "--size", "64x36", "--t", t, "-o", png.to_str().unwrap()])
             .output()
             .unwrap();
         assert!(out.status.success(), "render failed: {}", String::from_utf8_lossy(&out.stderr));

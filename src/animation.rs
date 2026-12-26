@@ -7,7 +7,7 @@ use crate::kaze::Program;
 use crate::pack::{Fit, MAX_WALLPAPER_FRAMES, MAX_WALLPAPER_TOTAL_PIXELS};
 use crate::wallpaper::{self, Background, Wallpaper};
 
-const CACHE_MAGIC: &[u8; 8] = b"TKWKZ001";
+const CACHE_MAGIC: &[u8; 8] = b"OKBKZ001";
 
 /// A compiled kaze wallpaper program plus its theme settings.
 #[derive(Debug, Clone)]
@@ -373,7 +373,7 @@ fn cache_dir() -> std::path::PathBuf {
     } else {
         home_dir().join(".cache")
     };
-    base.join("tokiwa")
+    base.join("okibi")
 }
 
 fn home_dir() -> std::path::PathBuf {
@@ -641,7 +641,7 @@ mod tests {
             total_ms: 66,
             loop_count: 2,
         };
-        let dir = std::env::temp_dir().join(format!("tokiwa-anim-cache-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("okibi-anim-cache-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("test.bin");
         save_cache(&path, &anim).unwrap();

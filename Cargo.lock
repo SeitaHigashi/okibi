@@ -362,6 +362,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "okibi"
+version = "0.1.0"
+dependencies = [
+ "calloop",
+ "calloop-wayland-source",
+ "fast_image_resize",
+ "image",
+ "libc",
+ "serde",
+ "smithay-client-toolkit",
+ "tar",
+ "toml",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
+ "zstd",
+]
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -633,25 +652,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "tokiwa"
-version = "0.1.0"
-dependencies = [
- "calloop",
- "calloop-wayland-source",
- "fast_image_resize",
- "image",
- "libc",
- "serde",
- "smithay-client-toolkit",
- "tar",
- "toml",
- "wayland-client",
- "wayland-protocols",
- "wayland-protocols-wlr",
- "zstd",
 ]
 
 [[package]]

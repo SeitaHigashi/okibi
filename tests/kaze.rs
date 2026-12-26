@@ -1,8 +1,8 @@
-use tokiwa::canvas::Canvas;
-use tokiwa::kaze::builtins::Texture;
-use tokiwa::kaze::{fbm2, hash1, hash2, noise1, noise2, Program};
-use tokiwa::pack::Fit;
-use tokiwa::wallpaper::{render as render_wall, Wallpaper};
+use okibi::canvas::Canvas;
+use okibi::kaze::builtins::Texture;
+use okibi::kaze::{fbm2, hash1, hash2, noise1, noise2, Program};
+use okibi::pack::Fit;
+use okibi::wallpaper::{render as render_wall, Wallpaper};
 
 fn compile(src: &str) -> Program {
     Program::compile(src, "test.kaze", &[], &[]).unwrap()

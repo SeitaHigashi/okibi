@@ -259,7 +259,7 @@ impl State {
     fn do_reload(&mut self) {
         match Config::load_default() {
             Ok(c) => self.config = c,
-            Err(e) => eprintln!("tokiwa: {e}"),
+            Err(e) => eprintln!("okibi: {e}"),
         }
         let ids: Vec<u32> = self.outputs.keys().copied().collect();
         for id in ids {
@@ -328,7 +328,7 @@ impl State {
                 }
             }
             Err(e) => {
-                eprintln!("tokiwa: {}", e);
+                eprintln!("okibi: {}", e);
                 if let Some(o) = self.outputs.get_mut(&id) {
                     o.theme_failed = true;
                 }
@@ -354,7 +354,7 @@ impl State {
                     o.bg_key = Some(key);
                 }
             }
-            Err(e) => eprintln!("tokiwa: background layer: {e}"),
+            Err(e) => eprintln!("okibi: background layer: {e}"),
         }
         for (i, eff) in theme.effects.iter().enumerate() {
             if eff.program.is_none() {
@@ -367,7 +367,7 @@ impl State {
                         o.fx_keys.push(key);
                     }
                 }
-                Err(e) => eprintln!("tokiwa: effect '{}' layer: {e}", eff.cfg.name),
+                Err(e) => eprintln!("okibi: effect '{}' layer: {e}", eff.cfg.name),
             }
         }
     }
@@ -391,7 +391,7 @@ impl State {
                     &surface,
                     Some(&wl_output),
                     WlrLayer::Background,
-                    "tokiwa-bg".to_string(),
+                    "okibi-bg".to_string(),
                     &qh,
                     LayerUData { key },
                 );
@@ -424,7 +424,7 @@ impl State {
                 let bottom = if a.bottom { my } else { 0 };
                 let left = if a.left { mx } else { 0 };
                 let right = if a.right { mx } else { 0 };
-                let namespace = format!("tokiwa-fx-{}", eff.cfg.name);
+                let namespace = format!("okibi-fx-{}", eff.cfg.name);
                 let ls = layer_shell.get_layer_surface(
                     &surface,
                     Some(&wl_output),
@@ -469,7 +469,7 @@ impl State {
             let needs = self.layers.get(&key).is_some_and(|l| l.configured.is_some() && l.needs_attach);
             if needs {
                 if let Err(e) = self.attach_background(key) {
-                    eprintln!("tokiwa: background: {e}");
+                    eprintln!("okibi: background: {e}");
                     if let Some(l) = self.layers.get_mut(&key) {
                         l.needs_attach = false;
                     }
@@ -485,7 +485,7 @@ impl State {
                 self.layers.get(&key).is_some_and(|l| l.configured.is_some() && l.needs_attach && l.frame.is_none());
             if needs {
                 if let Err(e) = self.attach_effect_initial(key) {
-                    eprintln!("tokiwa: effect: {e}");
+                    eprintln!("okibi: effect: {e}");
                     if let Some(l) = self.layers.get_mut(&key) {
                         l.needs_attach = false;
                     }
@@ -700,7 +700,7 @@ impl State {
         still.write_pixels(&anim.first.pixels);
         moving.write_pixels(&anim.first.pixels);
         // Prototype knob to compare rectangle limits; 8 kept compositor CPU at the full-damage level.
-        let max = std::env::var("TOKIWA_MAX_RECTS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
+        let max = std::env::var("OKIBI_MAX_RECTS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
         let steps = damage::step_rects(&anim, crop, max)?;
 
         let layer = self.layers.get_mut(&key).ok_or("missing layer")?;
@@ -789,7 +789,7 @@ impl State {
             }
         }) {
             Ok(_) => self.anim_timer_active = true,
-            Err(e) => eprintln!("tokiwa: animation timer: {e}"),
+            Err(e) => eprintln!("okibi: animation timer: {e}"),
         }
     }
 
@@ -838,7 +838,7 @@ impl State {
                             next_deadline = Some(next_deadline.map_or(retry, |d| d.min(retry)));
                         }
                         Err(e) => {
-                            eprintln!("tokiwa: animation: {e}");
+                            eprintln!("okibi: animation: {e}");
                             if let Some(o) = self.outputs.get_mut(&oid) {
                                 if let Some(p) = &mut o.animation {
                                     p.done = true;
@@ -872,7 +872,7 @@ impl State {
                         }
                     }
                     Err(e) => {
-                        eprintln!("tokiwa: animation: {e}");
+                        eprintln!("okibi: animation: {e}");
                         if let Some(o) = self.outputs.get_mut(&oid) {
                             if let Some(p) = &mut o.animation {
                                 p.done = true;
@@ -1082,7 +1082,7 @@ impl State {
                     }
                 }
                 Ok(false) => {}
-                Err(e) => eprintln!("tokiwa: effect: {e}"),
+                Err(e) => eprintln!("okibi: effect: {e}"),
             }
         }
     }
@@ -1352,7 +1352,7 @@ pub fn run_app(pack_override: Option<String>) -> Result<(), String> {
         state.sync();
         state.ensure_anim_timer(&loop_handle);
     }
-    if std::env::var_os("TOKIWA_ANIM_STATS").is_some() {
+    if std::env::var_os("OKIBI_ANIM_STATS").is_some() {
         for o in state.outputs.values() {
             if let Some(p) = &o.animation {
                 eprintln!("animation: committed {} frames, skipped {}", p.commits, p.skips);

@@ -1,6 +1,6 @@
 # kaze guide — パックと kaze の書き方
 
-Tokiwa の `.tkp` パックを作るためのユーザーガイドです。`theme.toml` の全項目、kaze 言語の文法と組み込み関数、静止画壁紙・kaze 壁紙プログラム・エフェクトの書き方、CLI と検証ルールをまとめています。設計の背景は `docs/design.md` を参照してください。
+Okibi の `.okb` パックを作るためのユーザーガイドです。`theme.toml` の全項目、kaze 言語の文法と組み込み関数、静止画壁紙・kaze 壁紙プログラム・エフェクトの書き方、CLI と検証ルールをまとめています。設計の背景は `docs/design.md` を参照してください。
 
 ---
 
@@ -70,30 +70,30 @@ fn frame(t, w, h) {
 
 ```bash
 # パック作成（検証と kaze のコンパイルも同時に行う）
-nix develop --command cargo run --release -- pack path/to/mytheme -o mytheme.tkp
+nix develop --command cargo run --release -- pack path/to/mytheme -o mytheme.okb
 
 # 検証とコンパイル結果の確認
-nix develop --command cargo run --release -- check mytheme.tkp
+nix develop --command cargo run --release -- check mytheme.okb
 
 # エフェクトの 1 フレームを PNG に描く
-nix develop --command cargo run --release -- render mytheme.tkp \
+nix develop --command cargo run --release -- render mytheme.okb \
   --effect lantern --size 480x270 --t 0.5 -o frame.png
 
 # 実機で動かす（Wayland / Hyprland が必要）
-nix develop --command cargo run --release -- run --pack mytheme.tkp
+nix develop --command cargo run --release -- run --pack mytheme.okb
 ```
 
-`pack` を `-o` なしで実行すると、`<dir>.tkp` に出力されます（例: `examples/flow` → `examples/flow.tkp`）。
+`pack` を `-o` なしで実行すると、`<dir>.okb` に出力されます（例: `examples/flow` → `examples/flow.okb`）。
 
 ---
 
-## 2. パック（`.tkp`）の仕組み
+## 2. パック（`.okb`）の仕組み
 
 - 中身は **POSIX tar を zstd（レベル 19）で圧縮**した 1 ファイル。
 - 読み込みはメモリ上で行い、ディスクへ展開しない。
 - `theme.toml` は必須。その他のファイルは `theme.toml` から相対パスで参照する。
-- `tokiwa pack` / `tokiwa check` / `tokiwa run` はすべて同じ検証を通る。
-- アニメーション壁紙の再生用キャッシュだけは `~/.cache/tokiwa/wall-v1-*.bin` に置く（パックの展開ではない。消しても次回再生成される）。
+- `okibi pack` / `okibi check` / `okibi run` はすべて同じ検証を通る。
+- アニメーション壁紙の再生用キャッシュだけは `~/.cache/okibi/wall-v1-*.bin` に置く（パックの展開ではない。消しても次回再生成される）。
 
 ### 2.1 検証の上限
 
@@ -166,7 +166,7 @@ speed = 0.5
 - **cover + `size` あり**のときは、フレームを内部解像度のまま差分キャッシュし、`wp_viewporter` で出力全体へ拡大する（一番軽い経路）。それ以外は出力画素サイズへ fit・Lanczos3 拡縮したフレームを準備する。
 - 各フレームは `t = n / fps`（n = 0..frames-1）で描かれる。ループが滑らかになるよう、`t` について周期的な式（`sin` / `cos` と `TAU * t / duration` など）にするのがおすすめ。
 - 描画は `backdrop` の上に合成される。`clear` せずに描いても余白は `backdrop` になる。
-- 初回にフレームを生成して差分キャッシュ（`~/.cache/tokiwa/wall-v1-<hash>.bin`）を作る。以後の起動はキャッシュを読むだけ。
+- 初回にフレームを生成して差分キャッシュ（`~/.cache/okibi/wall-v1-<hash>.bin`）を作る。以後の起動はキャッシュを読むだけ。
 - `duration * fps` が 600 を超える場合や、`size` の総画素数（`size.w * size.h * frames`）が 2.5e8 を超える場合はエラー。重い壁紙は `size`、`fps`、`duration` を下げる。
 - プログラムのコンパイルエラーや `frame` の実行時エラー（予算超過など）は `ファイル:行:列` 付きで報告される。
 - 壁紙プログラムでは `w`, `h` がキャンバスサイズ、`t` が秒（`n / fps`）。`bg_*` は背景が無いので 0 を返す。
@@ -207,10 +207,10 @@ speed = 0.5
 - `[effect.params]` は直前の `[[effect]]` に属する TOML テーブル。値は f32。kaze では `param("speed")` で読む。定義されていない名前を `param` に書くとコンパイルエラー。
 - エフェクトのコンパイルエラー・実行時エラーは、そのエフェクトだけを止める。壁紙と他のエフェクトは続く。`pack` はコンパイルエラーがあると失敗し、`check` は全エフェクトの結果を表示する。
 
-### 3.5 設定ファイル（`~/.config/tokiwa/config.toml`）
+### 3.5 設定ファイル（`~/.config/okibi/config.toml`）
 
 ```toml
-theme = "kumiko"       # 名前なら ~/.local/share/tokiwa/themes/kumiko.tkp、パスならそのファイル
+theme = "kumiko"       # 名前なら ~/.local/share/okibi/themes/kumiko.okb、パスならそのファイル
 max_fps = 15
 
 [outputs."DP-1"]
@@ -441,7 +441,7 @@ max_steps = 16000000
 - 動く面積を小さくする。kaze 壁紙はフレーム間差分だけを再生時に適用するので、**止まっている部分は実質ゼロコスト**になる。静的な背景・格子を描いた上で、小さい光や線だけを動かすのが最も軽い。
 - `size` を出力解像度より小さくする（例: 480×270）。`cover` なら `wp_viewporter` で拡大され、描画・差分・キャッシュ・転送が大幅に減る。
 - 回数や fps を下げる（壁紙は 30fps 上限、エフェクトは 15fps 上限）。
-- 迷ったら `render --time` で 1 フレームの時間を測る。実機では `top -p $(pgrep tokiwa)` や `ps -p $(pgrep -x tokiwa) -o pcpu,rss` で確認する。
+- 迷ったら `render --time` で 1 フレームの時間を測る。実機では `top -p $(pgrep okibi)` や `ps -p $(pgrep -x okibi) -o pcpu,rss` で確認する。
 
 ---
 
@@ -449,11 +449,11 @@ max_steps = 16000000
 
 | コマンド | 説明 |
 | --- | --- |
-| `tokiwa run [--pack <file.tkp>]` | Wayland デーモンとして動く。`--pack` が無ければ設定の theme |
-| `tokiwa pack <dir> [-o <out.tkp>]` | 素材ディレクトリを検証し、kaze をコンパイルして `.tkp` を書き出す。`-o` 省略時は `<dir>.tkp` |
-| `tokiwa check <file.tkp>` | パックを検証し、壁紙とエフェクトのコンパイル結果を表示する |
-| `tokiwa render <file.tkp> [--effect <名>] --size WxH --t <秒> -o <out.png> [--time]` | Wayland 無しで 1 フレームを PNG に描く。`--effect` 省略時は壁紙。`--time` で描画時間を stderr に出す |
-| `tokiwa --version` | バージョン表示 |
+| `okibi run [--pack <file.okb>]` | Wayland デーモンとして動く。`--pack` が無ければ設定の theme |
+| `okibi pack <dir> [-o <out.okb>]` | 素材ディレクトリを検証し、kaze をコンパイルして `.okb` を書き出す。`-o` 省略時は `<dir>.okb` |
+| `okibi check <file.okb>` | パックを検証し、壁紙とエフェクトのコンパイル結果を表示する |
+| `okibi render <file.okb> [--effect <名>] --size WxH --t <秒> -o <out.png> [--time]` | Wayland 無しで 1 フレームを PNG に描く。`--effect` 省略時は壁紙。`--time` で描画時間を stderr に出す |
+| `okibi --version` | バージョン表示 |
 
 `run` 中のシグナル:
 
@@ -472,9 +472,9 @@ max_steps = 16000000
 | `ファイル:行:列: step budget exceeded` | ループが重い。`max_steps` を上げるか `scale` / `size` / fps を下げる |
 | `ファイル:行:列: recursive call ...` | 関数の再帰呼び出しをやめる |
 | エフェクトが表示されない | `check` でコンパイルエラーを確認。実行時のエラーは stderr に出る |
-| 壁紙が真っ暗・表示されない | `tokiwa check` と `render`（`--effect` なし）で壁紙プログラムを確認。背景レイヤーは出力ごとに作られる |
+| 壁紙が真っ暗・表示されない | `okibi check` と `render`（`--effect` なし）で壁紙プログラムを確認。背景レイヤーは出力ごとに作られる |
 | CPU が高い | `size` を下げる、静的部分を増やして差分を減らす、fps を下げる。キャッシュを消すと初回だけ生成が走る |
-| キャッシュが古い | `rm -f ~/.cache/tokiwa/wall-v1-*.bin` で消すと次回再生成 |
+| キャッシュが古い | `rm -f ~/.cache/okibi/wall-v1-*.bin` で消すと次回再生成 |
 | `wp_viewporter` / `zwlr_layer_shell_v1` が無い | Hyprland など wlr-layer-shell 対応コンポジタで実行する |
 
 ---

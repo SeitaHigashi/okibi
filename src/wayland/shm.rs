@@ -91,7 +91,7 @@ pub fn create_view_buffer(
     }
     let stride = width * 4;
     let len = (stride as i64 * height as i64) as usize;
-    let name = CString::new("tokiwa-shm").unwrap();
+    let name = CString::new("okibi-shm").unwrap();
     let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {
         return Err(format!("memfd_create: {}", std::io::Error::last_os_error()));

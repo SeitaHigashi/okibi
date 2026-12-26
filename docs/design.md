@@ -1,11 +1,11 @@
-# Tokiwa（仮）設計書
+# Okibi（熾火）設計書
 
-Hyprland の壁紙（静止画）と、その上に重ねる小さいエフェクトを描く Wayland ネイティブアプリ。名前（tokiwa）は仮。設計の日付: 2026-12-25。
+Hyprland の壁紙（静止画）と、その上に重ねる小さいエフェクトを描く Wayland ネイティブアプリ。設計の日付: 2026-12-25。
 
 ## 1. 目的と範囲
 
 - 1 つの Rust バイナリが、全画面の壁紙と小さな矩形のエフェクトの両方を描く。壁紙だけなら awww-daemon の置き換えになる。
-- 壁紙・エフェクト・テクスチャ・設定は、zstd で圧縮した 1 ファイルのパック（`.tkp`）で受け取る。展開はメモリ上で行い、ディスクには書かない。
+- 壁紙・エフェクト・テクスチャ・設定は、zstd で圧縮した 1 ファイルのパック（`.okb`）で受け取る。展開はメモリ上で行い、ディスクには書かない。
 - エフェクトは独自言語 kaze で書く。コンパイルしてバイトコードを実行する。
 - 対象は Wayland の wlr-layer-shell（Hyprland 0.57 で確認）。x86_64 Linux。GPU は使わず、wl_shm のソフトウェア描画。
 - 壁紙のアニメーションは kaze の壁紙プログラム（`[wallpaper] program = ...`）で書く。内部解像度のフレームを事前に差分キャッシュし、再生時は差分適用と commit だけを行う（awww の動画再生より低電力）。アニメーション WebP/GIF のデコーダは入れない。
@@ -15,21 +15,21 @@ Hyprland の壁紙（静止画）と、その上に重ねる小さいエフェ�
 ## 2. 全体像
 
 ~~~text
-             .tkp (tar + zstd)                  Wayland
+             .okb (tar + zstd)                  Wayland
    +----------------------------+        +----------------------------+
    | theme.toml                 |        | wl_compositor, wl_shm      |
    | wallpaper.webp             |--読む->| zwlr_layer_shell_v1        |
    | effects/*.kaze             | 検証   | wl_output, xdg-output      |
    | textures/*.png             | 実行   | wp_viewporter              |
    +----------------------------+        |                            |
-                                         | background: tokiwa-bg      |
-                                         | bottom:     tokiwa-fx-<名> |
+                                         | background: okibi-bg      |
+                                         | bottom:     okibi-fx-<名> |
                                          +----------------------------+
 ~~~
 
 - 1 プロセス・1 スレッド。Wayland のイベントとタイマーを calloop で回す（smithay-client-toolkit の calloop 連携）。
 - 起動時: パックを読んで検証 → 壁紙を復号して出力ごとに拡縮 → 出力ごとにレイヤーを作る → 壁紙を 1 回 commit。
-- 静止画の壁紙は出力やテーマが変わるまで触らない。kaze 壁紙プログラムは初回に内部解像度のフレーム列を生成してデルタをディスクキャッシュし（`~/.cache/tokiwa/wall-v1-*.bin`）、専用タイマーでフレームごとに差分だけをバッファへ適用して commit する。cover では内部解像度の shm バッファを wp_viewporter で出力全体へ拡大し、CPU もメモリも転送量も小さくする。
+- 静止画の壁紙は出力やテーマが変わるまで触らない。kaze 壁紙プログラムは初回に内部解像度のフレーム列を生成してデルタをディスクキャッシュし（`~/.cache/okibi/wall-v1-*.bin`）、専用タイマーでフレームごとに差分だけをバッファへ適用して commit する。cover では内部解像度の shm バッファを wp_viewporter で出力全体へ拡大し、CPU もメモリも転送量も小さくする。
 - エフェクトはタイマー（最大 15fps）で描いて commit する。
 - 終了: SIGTERM / SIGINT。SIGUSR1 でパックと設定を読み直す。
 
@@ -37,9 +37,9 @@ Hyprland の壁紙（静止画）と、その上に重ねる小さいエフェ�
 
 | 役割 | layer | namespace | 大きさ | バッファ | commit する時 |
 | --- | --- | --- | --- | --- | --- |
-| 壁紙（静止画） | background | `tokiwa-bg` | 4 辺 anchor、size 0（configure された大きさ＝出力全体） | XRGB8888 | 起動、出力の変更、テーマの変更 |
-| 壁紙（kaze プログラム） | background | `tokiwa-bg` | 同上（cover は内部解像度バッファを viewporter で拡大） | XRGB8888（1 枚） | フレームごと（デルタ適用） |
-| エフェクト | bottom | `tokiwa-fx-<name>` | anchor 1〜2 方向 + margin、大きさは theme.toml の logical px | ARGB8888 premultiplied | fps ごと |
+| 壁紙（静止画） | background | `okibi-bg` | 4 辺 anchor、size 0（configure された大きさ＝出力全体） | XRGB8888 | 起動、出力の変更、テーマの変更 |
+| 壁紙（kaze プログラム） | background | `okibi-bg` | 同上（cover は内部解像度バッファを viewporter で拡大） | XRGB8888（1 枚） | フレームごと（デルタ適用） |
+| エフェクト | bottom | `okibi-fx-<name>` | anchor 1〜2 方向 + margin、大きさは theme.toml の logical px | ARGB8888 premultiplied | fps ごと |
 
 決めごと:
 
@@ -58,9 +58,9 @@ Hyprland の壁紙（静止画）と、その上に重ねる小さいエフェ�
 - エフェクトを壁紙と同じ background に置くと、同じレイヤーの中の重なり順が読みにくい。bottom に分ければ常に壁紙の上、タイル窓の下になる。
 - レイヤーに `blur` の layerrule を付けない（付いていたら外す）。
 
-## 4. パック `.tkp`
+## 4. パック `.okb`
 
-- 中身は POSIX tar を zstd（既定レベル 19）で圧縮した 1 ファイル。拡張子は `.tkp`。
+- 中身は POSIX tar を zstd（既定レベル 19）で圧縮した 1 ファイル。拡張子は `.okb`。
 - 壁紙はすでに圧縮された形式（webp / png / jpeg）、テクスチャは png、エフェクトのソースは zstd の中で圧縮される。使う側が手で展開することはない。
 
 ### 4.1 中身
@@ -135,7 +135,7 @@ speed = 0.5
 
 - `format = 1` 以外は断る。
 - tar はメモリ上で読み、エントリを名前で引く。ディスクへ展開する処理は持たない。
-- `tokiwa pack` と `tokiwa check` も同じ検証を通す。
+- `okibi pack` と `okibi check` も同じ検証を通す。
 
 ## 5. エフェクト言語 kaze
 
@@ -223,7 +223,7 @@ fn frame(t, w, h) {
 - 初回にフレーム 0..frames-1 を kaze VM で描き（`t = n / fps`）、フレーム間差分を「変更のない画素数のスキップ、変更画素数のラン、変更後の画素」のランフローにしてフレームごとに zstd（レベル 3）で圧縮する。最初のフレームは非圧縮で 1 枚持つ。
 - `size` があり `fit = cover` なら、フレームはこの内部解像度のまま準備する（拡縮しない）。再生時は shm バッファを内部解像度にし、wp_viewporter の `set_source` で中央クロップ・`set_destination` で出力 logical サイズへ拡大する。これが一番軽い経路（480×270 を 1920×1080 に出すと画素・転送量・差分が 1/16）。
 - `size` が無い・`fit` が cover 以外なら、出力画素サイズへ fit・Lanczos3 拡縮したフレームを準備する従来経路。
-- 準備結果は `~/.cache/tokiwa/wall-v1-<hash>.bin` にキャッシュする（プログラムのソース・テクスチャ・パラメータ・内部サイズ・fps・フレーム数・出力サイズ・fit・backdrop をキーに含む）。キャッシュはパックの展開ではなく再生用の派生データ。キャッシュが読めない・書けない場合は準備からやり直すだけで、起動は失敗させない。
+- 準備結果は `~/.cache/okibi/wall-v1-<hash>.bin` にキャッシュする（プログラムのソース・テクスチャ・パラメータ・内部サイズ・fps・フレーム数・出力サイズ・fit・backdrop をキーに含む）。キャッシュはパックの展開ではなく再生用の派生データ。キャッシュが読めない・書けない場合は準備からやり直すだけで、起動は失敗させない。
 - 再生は 1 枚の shm バッファに対して、表示すべきフレーム番号までの delta を順に適用し、バッファ全体に `damage_buffer` して commit する。バッファは必要なときだけ zstd の展開バッファを使い回す。ループの折り返しやフレーム飛びでは必要に応じて先頭フレームからやり直す。
 - エフェクトの `bg_*` が読む壁紙配列は最初のフレーム（エフェクトがあるときは出力サイズへ拡縮した最初のフレーム）のまま。アニメーションに追従しない。
 - 停止した動きや静的な部分はフレーム間差分が 0 になるため、再生 CPU とキャッシュが小さくなる。動く面積を小さくする・描画を軽くするのが電力効率のつまみ。
@@ -243,10 +243,10 @@ fn frame(t, w, h) {
 
 ## 7. 設定
 
-`~/.config/tokiwa/config.toml`:
+`~/.config/okibi/config.toml`:
 
 ~~~toml
-# 名前なら ~/.local/share/tokiwa/themes/<名前>.tkp、パスならそのファイル
+# 名前なら ~/.local/share/okibi/themes/<名前>.okb、パスならそのファイル
 theme = "kumiko"
 max_fps = 15
 
@@ -261,11 +261,11 @@ theme = "kumiko-small"     # 出力ごとの上書き（任意）
 
 | コマンド | 内容 |
 | --- | --- |
-| `tokiwa run [--pack <file.tkp>]` | デーモンとして動く。既定は config の theme |
-| `tokiwa pack <dir> [-o <out.tkp>]` | 素材ディレクトリを検証して `.tkp` にする（kaze のコンパイルもここで通す） |
-| `tokiwa check <file.tkp>` | パックを検証し、エフェクトをコンパイルして結果を出す |
-| `tokiwa render <file.tkp> [--effect <名>] --size 480x270 --t 1.5 -o f.png` | Wayland 無しで 1 フレームを PNG に描く（テスト用。`--effect` 省略時は壁紙） |
-| `tokiwa --version` | |
+| `okibi run [--pack <file.okb>]` | デーモンとして動く。既定は config の theme |
+| `okibi pack <dir> [-o <out.okb>]` | 素材ディレクトリを検証して `.okb` にする（kaze のコンパイルもここで通す） |
+| `okibi check <file.okb>` | パックを検証し、エフェクトをコンパイルして結果を出す |
+| `okibi render <file.okb> [--effect <名>] --size 480x270 --t 1.5 -o f.png` | Wayland 無しで 1 フレームを PNG に描く（テスト用。`--effect` 省略時は壁紙） |
+| `okibi --version` | |
 
 ## 9. 性能
 
@@ -277,8 +277,8 @@ theme = "kumiko-small"     # 出力ごとの上書き（任意）
 | kaze 壁紙プログラム（`examples/flow`、内部 480×270 → 出力 1920×1080、30fps、300 フレーム、キャッシュ済み起動） | awww より電力効率で上（CPU・メモリ・転送量が少ない） | CPU 約 0.65%（awww 実測 約 3.90%）、RSS 約 7 MB（awww 約 133 MB）、キャッシュ 2.1 MB（awww 75 MB）、起動 0.02 秒 |
 
 - 費用の目安: VM の命令 1 つ 2〜3 ns、組み込みの fbm2（3 オクターブ）1 回 50〜100 ns。240×135 = 32,400 画素で fbm2 を 1 回/画素でも 2〜3 ms/フレーム → 15fps で 1 コアの 3〜5%。
-- 実測（release、`tokiwa render examples/kumiko --effect lantern --size 240x135 --time`）: 3.7 ms/フレーム。run の CPU は約 6% で、目標の 5% をわずかに上回る。fbm2 の Rust 実装と VM の解釈実行が主な費用。
-- kaze 壁紙の実測（同じ 1920×1080 出力で、awww は 30fps のアニメーション WebP（2560×1600） を再生中の比較）: tokiwa（`examples/flow`）は 9.16 秒で 6 ticks（約 0.65%、307 commit / skip 0）、awww は 10.01 秒で 39 ticks（約 3.90%）。tokiwa のキャッシュは 2.1 MB（awww 75 MB）、RSS は約 7 MB（awww 約 133 MB）。
+- 実測（release、`okibi render examples/kumiko --effect lantern --size 240x135 --time`）: 3.7 ms/フレーム。run の CPU は約 6% で、目標の 5% をわずかに上回る。fbm2 の Rust 実装と VM の解釈実行が主な費用。
+- kaze 壁紙の実測（同じ 1920×1080 出力で、awww は 30fps のアニメーション WebP（2560×1600） を再生中の比較）: okibi（`examples/flow`）は 9.16 秒で 6 ticks（約 0.65%、307 commit / skip 0）、awww は 10.01 秒で 39 ticks（約 3.90%）。okibi のキャッシュは 2.1 MB（awww 75 MB）、RSS は約 7 MB（awww 約 133 MB）。
 - kaze 壁紙の初回準備（`examples/flow` 300 フレーム）は 0.36 秒、以後はキャッシュから 0.02 秒で起動する。内部解像度で描き viewporter で拡大するため、フル解像度へ毎フレーム拡縮しない。
 - 下げるつまみ: `fps`、`scale`/壁紙の `size`（内部解像度）、`size`（矩形）、`max_steps`、エフェクト/壁紙プログラムの式。
 - 上げすぎは予算超過でフレームを打ち切る。数字を変えたら `render --time` と `top` で測り直してここを更新する。
@@ -286,7 +286,7 @@ theme = "kumiko-small"     # 出力ごとの上書き（任意）
 ## 10. テストと確認
 
 - `nix develop --command cargo test`: kaze（字句・構文・予算・エラー位置・ハッシュの期待値）、pack（往復・不正なパック・上限）、fit の計算、`render` で描いた PNG の比較。
-- 実機: `cargo run -- run --pack ...` → `hyprctl layers` に `tokiwa-bg` と `tokiwa-fx-*` が出る、`grim` で撮って見る、`top -p $(pgrep tokiwa)` で CPU を見る。
+- 実機: `cargo run -- run --pack ...` → `hyprctl layers` に `okibi-bg` と `okibi-fx-*` が出る、`grim` で撮って見る、`top -p $(pgrep okibi)` で CPU を見る。
 - ビルドには nix develop を使う。
 
 ## 11. 構成（予定）
@@ -294,7 +294,7 @@ theme = "kumiko-small"     # 出力ごとの上書き（任意）
 ~~~text
 src/main.rs              CLI（run / pack / check / render）
 src/config.rs            config.toml
-src/pack.rs              .tkp の読み書きと検証
+src/pack.rs              .okb の読み書きと検証
 src/theme.rs             検証済みパックの読み込みとエフェクトのコンパイル
 src/animation.rs         kaze 壁紙のフレーム差分準備・キャッシュ・再生
 src/wayland/mod.rs       接続・registry・アニメーション再生
@@ -320,7 +320,6 @@ examples/flow/           kaze 壁紙プログラムの見本（動く格子と�
 
 ## 13. 未決
 
-- 名前 tokiwa は仮。
 - awww を置き換えるか併用するか。
 - tar + zstd を独自の容器にするかは、必要になるまで変えない。
 - 見本のエフェクトの中身と枚数。
