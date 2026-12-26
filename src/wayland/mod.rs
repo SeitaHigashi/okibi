@@ -116,16 +116,46 @@ struct AnimPlayback {
     damage_rects: u64,
 }
 
-/// Animated wallpaper on a desynchronised subsurface. The layer surface is committed once with `still`, so
-/// Hyprland repaints only the rectangles damaged on the child instead of the whole layer.
+/// Desynchronised subsurface that shows everything that moves. The layer surface is committed once with `still`, so
+/// Hyprland repaints only the rectangles damaged on the child instead of the whole layer. Hyprland also holds back
+/// frame callbacks of a hidden subsurface, which it does not do for the layer surface itself.
 struct AnimChild {
     surface: wl_surface::WlSurface,
     subsurface: wl_subsurface::WlSubsurface,
     viewport: wp_viewport::WpViewport,
     still: shm::ShmBuffer,
-    /// Damage per frame step, see `damage::step_rects`.
+    /// Damage per frame step, see `damage::step_rects`. Empty for effects.
     steps: Vec<Vec<Rect>>,
     frame_index: usize,
+}
+
+impl AnimChild {
+    fn new(
+        qh: &QueueHandle<State>,
+        compositor: &wl_compositor::WlCompositor,
+        subcompositor: &wl_subcompositor::WlSubcompositor,
+        viewporter: &wp_viewporter::WpViewporter,
+        parent: &wl_surface::WlSurface,
+        still: shm::ShmBuffer,
+    ) -> AnimChild {
+        let surface = compositor.create_surface(qh, ());
+        let region = compositor.create_region(qh, ());
+        surface.set_input_region(Some(&region));
+        region.destroy();
+        let subsurface = subcompositor.get_subsurface(&surface, parent, qh, ());
+        subsurface.set_desync();
+        let viewport = viewporter.get_viewport(&surface, qh, ());
+        AnimChild { surface, subsurface, viewport, still, steps: Vec::new(), frame_index: 0 }
+    }
+
+    /// Shows `still` on the layer surface, which also makes the child appear.
+    fn commit_parent(&self, parent: &wl_surface::WlSurface, viewport: &wp_viewport::WpViewport, lw: u32, lh: u32) {
+        viewport.set_destination(lw as i32, lh as i32);
+        self.still.mark_busy();
+        parent.attach(Some(&self.still.buffer), 0, 0);
+        parent.damage_buffer(0, 0, self.still.width, self.still.height);
+        parent.commit();
+    }
 }
 
 enum LayerKind {
@@ -715,29 +745,20 @@ impl State {
 
         let layer = self.layers.get_mut(&key).ok_or("missing layer")?;
         let old = layer.child.take();
-        let surface = compositor.create_surface(&self.qh, ());
-        let region = compositor.create_region(&self.qh, ());
-        surface.set_input_region(Some(&region));
-        region.destroy();
-        let subsurface = subcompositor.get_subsurface(&surface, &layer.surface, &self.qh, ());
-        subsurface.set_desync();
-        let viewport = viewporter.get_viewport(&surface, &self.qh, ());
-        viewport.set_destination(lw as i32, lh as i32);
+        let mut child = AnimChild::new(&self.qh, compositor, subcompositor, viewporter, &layer.surface, still);
+        child.steps = steps;
+        child.viewport.set_destination(lw as i32, lh as i32);
         moving.mark_busy();
-        surface.attach(Some(&moving.buffer), 0, 0);
-        surface.damage_buffer(0, 0, w, h);
-        surface.commit();
+        child.surface.attach(Some(&moving.buffer), 0, 0);
+        child.surface.damage_buffer(0, 0, w, h);
+        child.surface.commit();
 
         // Committing the parent adds the child and is the only time the layer itself changes.
-        layer.viewport.set_destination(lw as i32, lh as i32);
-        still.mark_busy();
-        layer.surface.attach(Some(&still.buffer), 0, 0);
-        layer.surface.damage_buffer(0, 0, w, h);
-        layer.surface.commit();
+        child.commit_parent(&layer.surface, &layer.viewport, lw, lh);
 
         self.retired_buffers.extend(std::mem::replace(&mut layer.buffers, vec![moving]));
         layer.buf_size = (w, h);
-        layer.child = Some(AnimChild { surface, subsurface, viewport, still, steps, frame_index: 0 });
+        layer.child = Some(child);
         if let Some(old) = old {
             self.destroy_child(old);
         }
@@ -985,8 +1006,19 @@ impl State {
             }
         };
         self.ensure_layer_buffers(key, px_w, px_h, wl_shm::Format::Argb8888)?;
+        // Without wl_subcompositor the effect is drawn on the layer surface itself.
+        if let (Some(compositor), Some(subcompositor), Some(viewporter), Some(shm), Some(layer)) =
+            (&self.compositor, &self.subcompositor, &self.viewporter, &self.shm, self.layers.get_mut(&key))
+        {
+            // A new memfd is zeroed, so this single pixel is transparent.
+            let clear = shm::create_buffer(shm, &self.qh, 1, 1, wl_shm::Format::Argb8888)?;
+            layer.child = Some(AnimChild::new(&self.qh, compositor, subcompositor, viewporter, &layer.surface, clear));
+        }
         let committed = self.commit_effect_canvas(key, lw, lh, px_w, px_h, &canvas)?;
         if let Some(l) = self.layers.get_mut(&key) {
+            if let Some(child) = &l.child {
+                child.commit_parent(&l.surface, &l.viewport, lw, lh);
+            }
             l.needs_attach = false;
             l.frame = Some(FrameState {
                 n: 0,
@@ -1019,7 +1051,11 @@ impl State {
                 b.mark_busy();
             }
             layer.awaiting_frame = true;
-            (layer.surface.clone(), layer.buffers[idx].buffer.clone(), layer.viewport.clone())
+            let (surface, viewport) = match &layer.child {
+                Some(child) => (&child.surface, &child.viewport),
+                None => (&layer.surface, &layer.viewport),
+            };
+            (surface.clone(), layer.buffers[idx].buffer.clone(), viewport.clone())
         };
         viewport.set_destination(lw as i32, lh as i32);
         surface.attach(Some(&buffer), 0, 0);
