@@ -13,7 +13,10 @@ pub const MAX_IMAGE_DECODED: u64 = 256 * 1024 * 1024;
 pub const MAX_EFFECTS: usize = 16;
 pub const MAX_SOURCE: usize = 64 * 1024;
 pub const MAX_WALLPAPER_FRAMES: usize = 600;
-pub const MAX_WALLPAPER_TOTAL_PIXELS: u64 = 250_000_000;
+/// Every frame of the longest loop at 4K (3840x2160).
+pub const MAX_WALLPAPER_TOTAL_PIXELS: u64 = 3840 * 2160 * MAX_WALLPAPER_FRAMES as u64;
+/// Compressed frame deltas are kept in memory while the wallpaper plays.
+pub const MAX_WALLPAPER_DELTAS: usize = 1024 * 1024 * 1024;
 pub const MAX_WALLPAPER_FPS: u32 = 30;
 pub const DEFAULT_MAX_STEPS: u64 = 4_000_000;
 pub const MAX_STEPS_LIMIT: u64 = 16_000_000;
@@ -802,6 +805,21 @@ fps = 10
             .to_vec(),
         );
         assert!(p5.validate().is_err());
+    }
+
+    #[test]
+    fn wallpaper_program_budget_is_4k() {
+        let accepts = |w: u32, h: u32| {
+            let theme = format!(
+                "format = 1\nname = \"big\"\n[wallpaper]\nprogram = \"wall.kaze\"\nsize = [{w}, {h}]\nfps = 30\nduration = 20.0\n"
+            );
+            let mut p = Pack::default();
+            p.files.insert("theme.toml".into(), theme.into_bytes());
+            p.files.insert("wall.kaze".into(), b"fn frame(t,w,h) { }".to_vec());
+            p.validate().is_ok()
+        };
+        assert!(accepts(3840, 2160));
+        assert!(!accepts(3840, 2161));
     }
 
     #[test]

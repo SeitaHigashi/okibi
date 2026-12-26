@@ -12,6 +12,7 @@ use calloop::timer::{TimeoutAction, Timer};
 use calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction};
 use calloop_wayland_source::WaylandSource;
 use wayland_client::protocol::wl_buffer;
+use wayland_client::protocol::wl_callback;
 use wayland_client::protocol::wl_compositor;
 use wayland_client::protocol::wl_output;
 use wayland_client::protocol::wl_region;
@@ -158,6 +159,11 @@ struct Layer {
     buf_size: (i32, i32),
     frame: Option<FrameState>,
     child: Option<AnimChild>,
+    /// A committed frame has not been shown yet. Compositors hold this back while the surface is not visible, so
+    /// nothing is drawn behind fullscreen windows or on a sleeping output.
+    awaiting_frame: bool,
+    /// An animation frame came due while `awaiting_frame` was set.
+    frame_due: bool,
 }
 
 pub struct State {
@@ -454,6 +460,8 @@ impl State {
             buf_size: (0, 0),
             frame: None,
             child: None,
+            awaiting_frame: false,
+            frame_due: false,
         };
         self.layers.insert(key, layer);
         surface.commit();
@@ -661,6 +669,8 @@ impl State {
     fn start_playback(&mut self, key: u64, output_id: u32, anim: Arc<Animation>) {
         if let Some(l) = self.layers.get_mut(&key) {
             l.needs_attach = false;
+            // A callback of a replaced child surface never arrives.
+            l.awaiting_frame = false;
         }
         if let Some(o) = self.outputs.get_mut(&output_id) {
             o.animation = Some(AnimPlayback {
@@ -738,6 +748,7 @@ impl State {
     /// Returns the damaged pixel and rectangle counts, or None if the buffer is still held by the compositor.
     fn render_child_frame(&mut self, key: u64, anim: &Animation, target: usize) -> Result<Option<(u64, u64)>, String> {
         let decomp = self.anim_decomp.as_mut().ok_or("missing zstd decompressor")?;
+        let qh = &self.qh;
         let Some(layer) = self.layers.get_mut(&key) else { return Ok(None) };
         let (Some(child), Some(buffer)) = (layer.child.as_mut(), layer.buffers.first_mut()) else {
             return Ok(None);
@@ -766,7 +777,9 @@ impl State {
         for r in &rects {
             child.surface.damage_buffer(r.x as i32, r.y as i32, r.w as i32, r.h as i32);
         }
+        child.surface.frame(qh, LayerUData { key });
         child.surface.commit();
+        layer.awaiting_frame = true;
         Ok(Some((rects.iter().map(|r| (r.w * r.h) as u64).sum(), rects.len() as u64)))
     }
 
@@ -886,6 +899,10 @@ impl State {
     }
 
     fn render_animation_frame(&mut self, key: u64, anim: &Animation, target: usize) -> Result<bool, String> {
+        if let Some(layer) = self.layers.get_mut(&key).filter(|l| l.awaiting_frame) {
+            layer.frame_due = true;
+            return Ok(false);
+        }
         if self.layers.get(&key).is_some_and(|l| l.child.is_some()) {
             let Some((px, rects)) = self.render_child_frame(key, anim, target)? else { return Ok(false) };
             if let Some(o) = self.outputs.values_mut().find(|o| o.bg_key == Some(key)) {
@@ -924,12 +941,14 @@ impl State {
             }
             layer.buffer_frames[idx] = state as i64;
             layer.buffers[idx].mark_busy();
+            layer.awaiting_frame = true;
             let px_w = anim.width as i32;
             let px_h = anim.height as i32;
             (layer.surface.clone(), layer.buffers[idx].buffer.clone(), px_w, px_h)
         };
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, px_w, px_h);
+        surface.frame(&self.qh, LayerUData { key });
         surface.commit();
         Ok(true)
     }
@@ -999,11 +1018,13 @@ impl State {
                 b.write_bytes(&canvas.data);
                 b.mark_busy();
             }
+            layer.awaiting_frame = true;
             (layer.surface.clone(), layer.buffers[idx].buffer.clone(), layer.viewport.clone())
         };
         viewport.set_destination(lw as i32, lh as i32);
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, px_w, px_h);
+        surface.frame(&self.qh, LayerUData { key });
         surface.commit();
         Ok(true)
     }
@@ -1017,6 +1038,7 @@ impl State {
                 if l.kind.is_effect()
                     && l.configured.is_some()
                     && !l.needs_attach
+                    && !l.awaiting_frame
                     && l.frame.as_ref().is_some_and(|f| !f.stopped)
                 {
                     Some(*k)
@@ -1027,7 +1049,7 @@ impl State {
             .collect();
         let max_fps = self.config.max_fps.clamp(1, 15);
         for key in keys {
-            let (output_id, logical, effect_index, theme, n, start, last_frame, buf_size) = {
+            let (output_id, logical, effect_index, theme, n, start, buf_size) = {
                 let Some(l) = self.layers.get(&key) else { continue };
                 let (ei, th) = match &l.kind {
                     LayerKind::Effect { effect_index, theme } => (*effect_index, theme.clone()),
@@ -1038,7 +1060,7 @@ impl State {
                     continue;
                 }
                 let Some(conf) = l.configured else { continue };
-                (l.output_id, conf, ei, th, f.n, f.start, f.last_frame.clone(), l.buf_size)
+                (l.output_id, conf, ei, th, f.n, f.start, l.buf_size)
             };
             let eff = &theme.effects[effect_index];
             let fps = eff.cfg.fps.min(max_fps).max(1);
@@ -1070,7 +1092,8 @@ impl State {
                     continue;
                 }
             };
-            if last_frame.as_deref() == Some(canvas.data.as_slice()) {
+            let last_frame = self.layers.get(&key).and_then(|l| l.frame.as_ref()?.last_frame.as_ref());
+            if last_frame == Some(&canvas.data) {
                 continue;
             }
             match self.commit_effect_canvas(key, logical.0.max(1), logical.1.max(1), px_w, px_h, &canvas) {
@@ -1234,8 +1257,9 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, LayerUData> for State {
                     let lw = width.max(1);
                     let lh = height.max(1);
                     if let Some(layer) = state.layers.get_mut(&data.key) {
+                        // Compositors repeat the configure whenever they arrange layers; redraw only for a new size.
+                        layer.needs_attach |= layer.configured != Some((lw, lh));
                         layer.configured = Some((lw, lh));
-                        layer.needs_attach = true;
                     }
                 }
             }
@@ -1257,6 +1281,26 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, LayerUData> for State {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, LayerUData> for State {
+    fn event(
+        state: &mut Self,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        data: &LayerUData,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            let Some(layer) = state.layers.get_mut(&data.key) else { return };
+            layer.awaiting_frame = false;
+            // Catch up now instead of at the next frame boundary, or a 30 Hz output would play at half speed.
+            if std::mem::take(&mut layer.frame_due) {
+                state.tick_animation(Instant::now());
+            }
         }
     }
 }

@@ -1,12 +1,15 @@
 use std::io::Read;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::canvas::Canvas;
 use crate::kaze::builtins::Texture;
 use crate::kaze::Program;
-use crate::pack::{Fit, MAX_WALLPAPER_FRAMES, MAX_WALLPAPER_TOTAL_PIXELS};
+use crate::pack::{Fit, MAX_WALLPAPER_DELTAS, MAX_WALLPAPER_FRAMES, MAX_WALLPAPER_TOTAL_PIXELS};
 use crate::wallpaper::{self, Background, Wallpaper};
 
+/// Each worker holds about three frames, so 4K needs roughly 100 MB per thread while preparing.
+const MAX_PREPARE_THREADS: usize = 4;
 const CACHE_MAGIC: &[u8; 8] = b"OKBKZ001";
 
 /// A compiled kaze wallpaper program plus its theme settings.
@@ -140,17 +143,19 @@ impl Animation {
         let mut c = cur.unwrap();
         while c < target {
             c += 1;
-            self.apply_delta(c, dst, scratch, decomp)?;
+            self.apply_delta(c, dst, scratch, decomp, |_, _| ())?;
         }
         Ok(c)
     }
 
-    fn apply_delta(
+    /// Turns frame `frame - 1` in `dst` into `frame`, reporting each changed run as (first pixel, count).
+    pub fn apply_delta(
         &self,
         frame: usize,
         dst: &mut [u32],
         scratch: &mut Vec<u8>,
         decomp: &mut zstd::bulk::Decompressor,
+        on_run: impl FnMut(usize, usize),
     ) -> Result<(), String> {
         let Some(&(off, len, raw_len)) = self.delta_ranges.get(frame - 1) else {
             return Err("missing animation delta".into());
@@ -163,7 +168,7 @@ impl Animation {
             scratch.resize(raw_len, 0);
         }
         let n = decomp.decompress_to_buffer(comp, &mut &mut *scratch).map_err(|e| format!("animation delta: {e}"))?;
-        apply_run_stream(&scratch[..n], dst)
+        apply_run_stream(&scratch[..n], dst, on_run)
     }
 }
 
@@ -221,7 +226,7 @@ pub fn encode_delta_runs(prev: &[u32], cur: &[u32]) -> Vec<u8> {
     raw
 }
 
-pub fn apply_run_stream(raw: &[u8], dst: &mut [u32]) -> Result<(), String> {
+pub fn apply_run_stream(raw: &[u8], dst: &mut [u32], mut on_run: impl FnMut(usize, usize)) -> Result<(), String> {
     let mut pos = 0usize;
     let mut idx = 0usize;
     while pos < raw.len() {
@@ -245,29 +250,23 @@ pub fn apply_run_stream(raw: &[u8], dst: &mut [u32]) -> Result<(), String> {
                 p += 4;
             }
         }
+        on_run(idx, cnt);
         idx = end;
         pos += bytes;
     }
     Ok(())
 }
 
-fn composite_over_backdrop(canvas: &Canvas, backdrop: [u8; 4]) -> Wallpaper {
-    let mut rgba = Vec::with_capacity(canvas.data.len());
-    let br = backdrop[0] as u32;
-    let bg = backdrop[1] as u32;
-    let bb = backdrop[2] as u32;
-    for c in canvas.data.as_chunks::<4>().0 {
-        let b = c[0] as u32;
-        let g = c[1] as u32;
-        let r = c[2] as u32;
-        let a = c[3] as u32;
+/// Composites the premultiplied canvas over the opaque backdrop as `0xFFRRGGBB` pixels.
+fn composite_over_backdrop(canvas: &Canvas, backdrop: [u8; 4]) -> Vec<u32> {
+    let [br, bg, bb, _] = backdrop.map(u32::from);
+    let pixel = |c: &[u8; 4]| {
+        let [b, g, r, a] = c.map(u32::from);
         let inv = 255 - a;
-        rgba.push((r + (br * inv + 127) / 255).min(255) as u8);
-        rgba.push((g + (bg * inv + 127) / 255).min(255) as u8);
-        rgba.push((b + (bb * inv + 127) / 255).min(255) as u8);
-        rgba.push(255);
-    }
-    Wallpaper { width: canvas.width, height: canvas.height, rgba }
+        let over = |fore: u32, back: u32| (fore + (back * inv + 127) / 255).min(255);
+        0xFF00_0000 | (over(r, br) << 16) | (over(g, bg) << 8) | over(b, bb)
+    };
+    canvas.data.as_chunks::<4>().0.iter().map(pixel).collect()
 }
 
 /// Renders one frame of a kaze wallpaper program and fits it to `out_w x out_h`.
@@ -286,19 +285,12 @@ pub fn render_program_frame(
     };
     let canvas =
         wp.program.run_frame(cw, ch, t, None, textures, &wp.params, wp.max_steps).map_err(|e| e.to_string())?;
-    let img = composite_over_backdrop(&canvas, backdrop);
-    if wp.size.is_some() && (cw != out_w || ch != out_h) {
-        wallpaper::render(&img, fit, backdrop, out_w, out_h)
-    } else {
-        let pixels = img
-            .rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| 0xFF00_0000 | ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | c[2] as u32)
-            .collect();
-        Ok(Background { width: out_w, height: out_h, pixels })
+    let pixels = composite_over_backdrop(&canvas, backdrop);
+    if (cw, ch) == (out_w, out_h) {
+        return Ok(Background { width: out_w, height: out_h, pixels });
     }
+    let rgba = pixels.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]).collect();
+    wallpaper::render(&Wallpaper { width: cw, height: ch, rgba }, fit, backdrop, out_w, out_h)
 }
 
 /// Prepares output-sized delta frames from a kaze wallpaper program.
@@ -323,33 +315,53 @@ pub fn prepare_program(
             "wallpaper program renders {total_pixels} pixels to prepare (max {MAX_WALLPAPER_TOTAL_PIXELS}); lower size, fps, or duration"
         ));
     }
-    let mut first: Option<Arc<Background>> = None;
-    let mut prev: Vec<u32> = Vec::new();
-    let mut delta_data: Vec<u8> = Vec::new();
-    let mut delta_ranges: Vec<(usize, usize, usize)> = Vec::new();
-    let mut starts_ms: Vec<u64> = Vec::with_capacity(wp.frames);
-    for n in 0..wp.frames {
-        let t = n as f32 / wp.fps as f32;
-        let bg = render_program_frame(wp, textures, target_w, target_h, t, fit, backdrop)?;
-        starts_ms.push((n as u64 * 1000) / wp.fps as u64);
-        if first.is_none() {
-            first = Some(Arc::new(bg.clone()));
-        } else {
-            let raw = encode_delta_runs(&prev, &bg.pixels);
+    let render =
+        |n: usize| render_program_frame(wp, textures, target_w, target_h, n as f32 / wp.fps as f32, fit, backdrop);
+    let first = Arc::new(render(0)?);
+    let delta_bytes = AtomicUsize::new(0);
+    // Frames depend only on their number, so each worker takes a consecutive range and re-renders its predecessor.
+    let encode_range = |range: std::ops::Range<usize>| -> Result<Vec<(Vec<u8>, usize)>, String> {
+        let mut prev = render(range.start - 1)?.pixels;
+        let mut deltas = Vec::with_capacity(range.len());
+        for n in range {
+            let cur = render(n)?.pixels;
+            let raw = encode_delta_runs(&prev, &cur);
             let comp = if raw.is_empty() {
                 Vec::new()
             } else {
                 zstd::stream::encode_all(&raw[..], 3).map_err(|e| format!("animation compress: {e}"))?
             };
-            let off = delta_data.len();
-            delta_data.extend_from_slice(&comp);
-            delta_ranges.push((off, comp.len(), raw.len()));
+            if delta_bytes.fetch_add(comp.len(), Ordering::Relaxed) + comp.len() > MAX_WALLPAPER_DELTAS {
+                return Err(format!(
+                    "wallpaper program changes too much per frame (more than {} MiB of deltas); lower size, fps, or duration",
+                    MAX_WALLPAPER_DELTAS >> 20
+                ));
+            }
+            deltas.push((comp, raw.len()));
+            prev = cur;
         }
-        prev = bg.pixels;
-    }
-    let Some(first) = first else {
-        return Err("wallpaper program produced no frames".into());
+        Ok(deltas)
     };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(MAX_PREPARE_THREADS);
+    let chunk = (wp.frames - 1).div_ceil(threads).max(1);
+    let parts = std::thread::scope(|scope| {
+        let workers: Vec<_> = (1..wp.frames)
+            .step_by(chunk)
+            .map(|start| start..(start + chunk).min(wp.frames))
+            .map(|range| scope.spawn(|| encode_range(range)))
+            .collect();
+        workers
+            .into_iter()
+            .map(|w| w.join().unwrap_or_else(|_| Err("wallpaper worker panicked".into())))
+            .collect::<Result<Vec<_>, String>>()
+    })?;
+    let mut delta_data: Vec<u8> = Vec::with_capacity(delta_bytes.into_inner());
+    let mut delta_ranges: Vec<(usize, usize, usize)> = Vec::with_capacity(wp.frames - 1);
+    for (comp, raw_len) in parts.into_iter().flatten() {
+        delta_ranges.push((delta_data.len(), comp.len(), raw_len));
+        delta_data.extend_from_slice(&comp);
+    }
+    let starts_ms = (0..wp.frames as u64).map(|n| n * 1000 / wp.fps as u64).collect();
     let total_ms = ((wp.frames as u64 * 1000) / wp.fps as u64).max(1);
     Ok(Animation {
         width: target_w,
@@ -555,13 +567,37 @@ mod tests {
         cur[50] = 0xFF00_00FF;
         let raw = encode_delta_runs(&prev, &cur);
         let mut dst = prev.clone();
-        apply_run_stream(&raw, &mut dst).unwrap();
+        apply_run_stream(&raw, &mut dst, |_, _| ()).unwrap();
         assert_eq!(dst, cur);
         let empty = encode_delta_runs(&cur, &cur);
         assert!(empty.is_empty());
         let mut same = cur.clone();
-        apply_run_stream(&empty, &mut same).unwrap();
+        apply_run_stream(&empty, &mut same, |_, _| ()).unwrap();
         assert_eq!(same, cur);
+    }
+
+    #[test]
+    fn prepared_frames_match_direct_rendering() {
+        // more frames than workers, so range boundaries are covered
+        let src = "fn frame(t, w, h) {\n clear(0, 0, 0, 0.5)\n disc(t * 10, 4, 3, 1, 0.5, 0, 0.7)\n}\n";
+        let wp = ProgramWallpaper {
+            program: Program::compile(src, "wall.kaze", &[], &[]).unwrap(),
+            source: src.to_string(),
+            size: Some([32, 8]),
+            fps: 10,
+            frames: 23,
+            max_steps: 1000,
+            params: Vec::new(),
+        };
+        let backdrop = [16, 32, 64, 255];
+        let anim = prepare_program(&wp, &[], 32, 8, Fit::Cover, backdrop).unwrap();
+        assert_eq!(anim.frame_count(), 23);
+        let mut dst = vec![0; 32 * 8];
+        for n in 0..23usize {
+            anim.bring_to(&mut dst, n.checked_sub(1), n).unwrap();
+            let direct = render_program_frame(&wp, &[], 32, 8, n as f32 / 10.0, Fit::Cover, backdrop).unwrap();
+            assert_eq!(dst, direct.pixels, "frame {n}");
+        }
     }
 
     #[test]
