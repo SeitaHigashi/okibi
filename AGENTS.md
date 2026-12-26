@@ -25,7 +25,7 @@ nix develop --command cargo run -- render kumiko.okb --effect lantern --size 480
 - 静止画の壁紙（background レイヤー `okibi-bg`）は、起動・出力の変更・テーマの変更のときだけ commit する。毎フレーム描き直さない。kaze 壁紙プログラムは内部解像度のフレームを差分キャッシュして、delta 更新だけでフレームごとに commit する（cover は wp_viewporter で拡大）。
 - 動くのはエフェクトの小さいレイヤー（bottom、`okibi-fx-<name>`）だけ。レイヤーを動かす・リサイズしない（Hyprland は commit ごとにレイヤー矩形全体を damage にする）。
 - エフェクトの fps は 15 が上限。大きくする変更はしない。内部解像度は `scale` で下げる。kaze 壁紙プログラムの fps は 30 が上限。
-- 動く surface は `wl_surface.frame` の done を待ってから次を描く（見えない間は描かない）。
+- 動く surface は `wl_surface.frame` の done を待ってから次を描く（見えない間は描かない。Hyprland で止まるのは kaze 壁紙だけ）。
 - 描画は wl_shm のソフトウェア描画。壁紙は XRGB8888、エフェクトは ARGB8888 premultiplied。GPU（dmabuf, Vulkan, OpenGL）は使わない。
 - 入力は受けない（keyboard_interactivity = None、input region は空）。`exclusive_zone` は -1、位置は margin。
 - blur の layerrule を okibi のレイヤーに付けない。

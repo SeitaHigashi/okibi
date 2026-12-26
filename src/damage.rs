@@ -2,9 +2,6 @@
 
 use crate::animation::Animation;
 
-/// Tile edge used to group changed pixels.
-const TILE: usize = 16;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
     pub x: usize,
@@ -31,14 +28,18 @@ struct Tiles {
     crop: Rect,
     /// Width of the frame that `crop` is cut from.
     src_w: usize,
+    /// Edge of the square tiles that group changed pixels.
+    tile: usize,
     cols: usize,
     changed: Vec<bool>,
 }
 
 impl Tiles {
     fn new(crop: Rect, src_w: usize) -> Tiles {
-        let cols = crop.w.div_ceil(TILE);
-        Tiles { crop, src_w, cols, changed: vec![false; cols * crop.h.div_ceil(TILE)] }
+        // A small frame is scaled up on screen and its tiles with it, so finer tiles save the compositor work.
+        let tile = if crop.w < 960 { 8 } else { 16 };
+        let cols = crop.w.div_ceil(tile);
+        Tiles { crop, src_w, tile, cols, changed: vec![false; cols * crop.h.div_ceil(tile)] }
     }
 
     /// Marks `count` consecutive frame pixels from index `start`, which may span rows.
@@ -50,8 +51,9 @@ impl Tiles {
             i += stop - x;
             let (x0, x1) = (x.max(self.crop.x), stop.min(self.crop.x + self.crop.w));
             if x0 < x1 && (self.crop.y..self.crop.y + self.crop.h).contains(&y) {
-                let row = (y - self.crop.y) / TILE * self.cols;
-                self.changed[row + (x0 - self.crop.x) / TILE..=row + (x1 - 1 - self.crop.x) / TILE].fill(true);
+                let row = (y - self.crop.y) / self.tile * self.cols;
+                self.changed[row + (x0 - self.crop.x) / self.tile..=row + (x1 - 1 - self.crop.x) / self.tile]
+                    .fill(true);
             }
         }
     }
@@ -61,8 +63,8 @@ impl Tiles {
         let Rect { x, y, w, h } = self.crop;
         for row in 0..h {
             let line = (y + row) * self.src_w + x..(y + row) * self.src_w + x + w;
-            let flags = &mut self.changed[row / TILE * self.cols..];
-            for ((a, b), flag) in a[line.clone()].chunks(TILE).zip(b[line].chunks(TILE)).zip(flags) {
+            let flags = &mut self.changed[row / self.tile * self.cols..];
+            for ((a, b), flag) in a[line.clone()].chunks(self.tile).zip(b[line].chunks(self.tile)).zip(flags) {
                 *flag |= a != b;
             }
         }
@@ -71,12 +73,12 @@ impl Tiles {
     /// Groups the marked tiles into rectangles in `crop` coordinates and clears the marks. Each rectangle is grown
     /// by one pixel because bilinear scaling bleeds into the neighbours.
     fn take_rects(&mut self) -> Vec<Rect> {
-        let (crop, cols) = (self.crop, self.cols);
+        let (crop, tile, cols) = (self.crop, self.tile, self.cols);
         let mut done: Vec<Rect> = Vec::new();
         // Spans of the previous tile row that may still grow downwards.
         let mut open: Vec<Rect> = Vec::new();
-        for (ty, changed) in (0..crop.h).step_by(TILE).zip(self.changed.chunks(cols)) {
-            let th = TILE.min(crop.h - ty);
+        for (ty, changed) in (0..crop.h).step_by(tile).zip(self.changed.chunks(cols)) {
+            let th = tile.min(crop.h - ty);
             let mut row: Vec<Rect> = Vec::new();
             let mut c = 0;
             while c < cols {
@@ -88,8 +90,8 @@ impl Tiles {
                 while c < cols && changed[c] {
                     c += 1;
                 }
-                let x = first * TILE;
-                let mut span = Rect { x, y: ty, w: (c * TILE).min(crop.w) - x, h: th };
+                let x = first * tile;
+                let mut span = Rect { x, y: ty, w: (c * tile).min(crop.w) - x, h: th };
                 if let Some(i) = open.iter().position(|r| r.x == span.x && r.w == span.w) {
                     let above = open.swap_remove(i);
                     span.y = above.y;
@@ -247,7 +249,7 @@ mod tests {
         // the same columns in two tile rows merge into one span, grown by one pixel
         tiles.mark(22 * w + 20, 1);
         tiles.mark(10 * w + 20, 1);
-        assert_eq!(tiles.take_rects(), [Rect { x: 15, y: 0, w: 18, h: 33 }]);
+        assert_eq!(tiles.take_rects(), [Rect { x: 15, y: 7, w: 10, h: 18 }]);
         assert!(tiles.take_rects().is_empty());
     }
 
