@@ -55,6 +55,7 @@ Hyprland の壁紙（静止画）と、その上に重ねる小さいエフェ�
 理由:
 
 - Hyprland 0.57 は、レイヤーの commit ごとにそのレイヤーの矩形全体を damage にする（`CLayerSurface::onCommit`）。部分 damage を細かく送っても減らない。だから動く部分は小さいレイヤーに閉じ込める。480×270 は 1920×1080 の 1/16。
+- エフェクトのレイヤー自身には透明な 1 画素を logical サイズへ広げて 1 回だけ commit し、動く絵はその子の desync subsurface に描く。wl_subcompositor が無ければレイヤーに直接描く。
 - エフェクトを壁紙と同じ background に置くと、同じレイヤーの中の重なり順が読みにくい。bottom に分ければ常に壁紙の上、タイル窓の下になる。
 - レイヤーに `blur` の layerrule を付けない（付いていたら外す）。
 
@@ -240,7 +241,7 @@ fn frame(t, w, h) {
 - calloop のタイマーを 1/fps で回す。フレーム番号 n を増やして `t = n / fps`。
 - 遅れが出たらフレームを飛ばして合わせ直す（貯めない）。
 - 再読み込み（SIGUSR1）で n = 0。
-- commit のたびに `wl_surface.frame` を頼み、done が返るまで次のフレームを描かない。コンポジタが見えない surface に done を返さない間は描画が止まる。Hyprland 0.57.2 では、全画面の窓の裏で kaze 壁紙（subsurface）は止まるが、エフェクト（レイヤー自身）には done が返り続けるので止まらない。sway 1.12 では両方止まる。見えるようになったら、その時刻のフレームへ合わせ直す。
+- commit のたびに `wl_surface.frame` を頼み、done が返るまで次のフレームを描かない。コンポジタが見えない surface に done を返さない間は描画が止まる。Hyprland 0.57.2 は隠れたレイヤー自身には done を返し続け、subsurface には返さない。そのため kaze 壁紙もエフェクトも desync subsurface に描き、全画面の窓の裏で両方止める（sway 1.12 でも止まる）。見えるようになったら、その時刻のフレームへ合わせ直す。
 - layer-shell の configure が同じ大きさで繰り返されても描き直さない。
 - kaze 壁紙プログラムは専用の calloop タイマーを 1 本だけ登録し、次のフレーム境界の時刻を `TimeoutAction::ToInstant` で予約する。アニメーションが無いときはタイマーを外す。
 
@@ -295,6 +296,7 @@ theme = "kumiko-small"     # 出力ごとの上書き（任意）
   再生は headless の sway（pixman）で測った。pixman は表示中のバッファを返さないので、返却待ちだけを外した計測用ビルドを使った。
 - Hyprland 0.57.2 での確認（QEMU の VM、virtio-gpu、llvmpipe、2026-12-26）。実 GPU の数字ではないので、比だけを見る。30fps の滑らかさは VM が遅くて確かめられていない。
   - 全画面の窓の裏: 変更前は Hyprland の合成が続き（VM の 4 コアで約 230%）、変更後は壁紙の commit も合成も 0。窓を閉じると再開する。
+  - `examples/kumiko` のエフェクトも同じ。subsurface に移す前は隠れていても commit が続き（VM で okibi 約 57%、Hyprland 約 79%）、移した後は commit 0、CPU は合わせて 1% 未満。表示中の負荷は変わらない。
   - 1 フレームの合成 CPU（4K 出力、damage のみ）: 内部 480×270 で 2.7〜2.9 秒、1920×1080 で 2.4 秒、3840×2160 で 2.3 秒。実行ごとの揺れが 15% ほどあり、内部解像度の差はほぼ無い。合成の重さは画面上の damage の面積で決まる。
   - 画面全体を damage にすると 12〜13 秒かかる。damage を絞る効果は約 8 割。
   - 幅 960 未満のフレームは damage のタイルを 8 画素にする（それ以上は 16）。480×270 の damage は 14.1% から 11.8% に減り、合成 CPU は 2 回ずつの平均で約 14% 減った。
