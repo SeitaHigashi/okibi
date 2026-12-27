@@ -67,12 +67,10 @@ pub fn execute(
                 let v = current.locals.get(slot).copied().unwrap_or(0.0);
                 current.stack.push(v);
             }
-            Op::LoopStart { slot, end_slot, inc } => {
-                let head = (current.ip - 1, inc);
-                let locals = &mut current.locals;
+            Op::LoopStart { slot, end_slot, inc, index } => {
                 // This instruction is already counted, and is also the first one of the first iteration.
                 let budget = max_steps - steps + 1;
-                let used = batch::run(&func.code, head, (slot, end_slot), locals, &mut scratch, canvas, &res, budget);
+                let used = batch::run(&func.loops[index], &mut current.locals, &mut scratch, canvas, &res, budget);
                 steps += used;
                 if used > 0 && current.locals[slot] >= current.locals[end_slot] {
                     steps -= 1;

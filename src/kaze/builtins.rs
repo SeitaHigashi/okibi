@@ -219,12 +219,20 @@ pub fn noise2(x: f32, y: f32) -> f32 {
     noise2_bits((ix as i64) as u32, (iy as i64) as u32, ux, uy)
 }
 
+fn octaves(oct: f32) -> i32 {
+    if oct.is_finite() {
+        oct.round().clamp(1.0, 8.0) as i32
+    } else {
+        1
+    }
+}
+
 #[inline]
 pub fn fbm2(x: f32, y: f32, oct: f32) -> f32 {
     if !x.is_finite() || !y.is_finite() {
         return 0.0;
     }
-    let oct = if oct.is_finite() { oct.round().clamp(1.0, 8.0) as i32 } else { 1 };
+    let oct = octaves(oct);
     let mut fx = x;
     let mut fy = y;
     let mut amp = 1.0f32;
@@ -256,7 +264,7 @@ pub fn fbm2_lanes(x: &mut Lanes, y: &Lanes, oct: &Lanes) {
         }
         return;
     }
-    let oct = oct[0].round().clamp(1.0, 8.0) as i32;
+    let oct = octaves(oct[0]);
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: the CPU supports AVX2 and the coordinates were checked above.

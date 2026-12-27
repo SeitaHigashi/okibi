@@ -59,11 +59,13 @@ pub enum Op {
         end_slot: usize,
         target: usize,
     },
-    /// `Load(slot)` at the head of a loop that `batch` can run; `inc` is its `IncJumpIfLt`.
+    /// `Load(slot)` at the head of a loop that `batch` can run; `inc` is its `IncJumpIfLt`,
+    /// `index` its place in `Function::loops`.
     LoopStart {
         slot: usize,
         end_slot: usize,
         inc: usize,
+        index: usize,
     },
     Call {
         func: usize,
@@ -101,6 +103,7 @@ pub struct Function {
     pub arity: usize,
     pub nlocals: usize,
     pub code: Vec<Instr>,
+    pub loops: Vec<batch::Loop>,
 }
 
 #[derive(Debug, Clone)]

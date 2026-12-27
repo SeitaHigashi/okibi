@@ -367,6 +367,7 @@ These refer to a PNG named in `[[texture]]`. `u, v` are 0..1, with bilinear inte
 - Compile and runtime errors go to stderr as `file:line:column: message`.
 - The number of instructions per frame is cut off at `max_steps` (default 4,000,000, maximum 16,000,000). A frame that exceeds it fails.
 - For heavy loops, raise `max_steps`, or reconsider the internal resolution (`scale` for effects, `size` for wallpapers), the fps and the expressions.
+- Pixel loops run several times faster if the body of `for x in 0..w` does not assign variables declared outside it, does not leave that loop with `break` or `return`, and uses only constant ranges of at most 64 iterations for inner `for` loops. `if`, `continue`, `while` and your own functions are fine.
 - An effect error does not bring down the process. Only that effect stops; the wallpaper and the other effects remain.
 - An error in a wallpaper program makes `pack` / `check` fail. At runtime, the error is logged and the wallpaper is not shown on that output.
 
