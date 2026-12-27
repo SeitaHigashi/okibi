@@ -337,7 +337,12 @@ pub fn eval_pure(b: Builtin, a: &[f32]) -> f32 {
         Max => a[0].max(a[1]),
         Clamp => {
             let (lo, hi) = if a[1] <= a[2] { (a[1], a[2]) } else { (a[2], a[1]) };
-            a[0].clamp(lo, hi)
+            // `f32::clamp` panics on a NaN bound.
+            if lo.is_nan() || hi.is_nan() {
+                f32::NAN
+            } else {
+                a[0].clamp(lo, hi)
+            }
         }
         Mix => a[0] + (a[1] - a[0]) * a[2],
         Step => {
@@ -484,6 +489,8 @@ mod tests {
         assert!((eval_pure(Builtin::Smoothstep, &[0.0, 1.0, 0.5]) - 0.5).abs() < 1e-6);
         assert_eq!(eval_pure(Builtin::Mix, &[2.0, 4.0, 0.25]), 2.5);
         assert_eq!(eval_pure(Builtin::Clamp, &[5.0, 1.0, 3.0]), 3.0);
+        assert!(eval_pure(Builtin::Clamp, &[0.5, f32::NAN, 1.0]).is_nan());
+        assert!(eval_pure(Builtin::Clamp, &[0.5, 0.0, f32::NAN]).is_nan());
         assert_eq!(eval_pure(Builtin::Sign, &[-2.0]), -1.0);
         assert_eq!(eval_pure(Builtin::Round, &[2.5]), 3.0);
         assert_eq!(eval_pure(Builtin::Fract, &[-0.25]), 0.75);
