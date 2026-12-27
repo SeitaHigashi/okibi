@@ -160,6 +160,7 @@ Decision: the custom language kaze. All numbers are f32, statements are procedur
 - `w`, `h`: the pixel size of this layer's buffer.
 - Resources passed by the host: the canvas, the wallpaper scaled to the output, textures, parameters.
 - Instruction limit: `max_steps` (default 4,000,000 per frame). If exceeded, the frame is cut off with an error.
+- `for` loops run 64 iterations at a time where possible (`src/kaze/batch.rs`). The compiler turns the loop body into register code with user functions inlined, and masks the iterations that take another branch. Drawing calls are applied in iteration order, so the pixels and the `max_steps` count are identical to running one iteration at a time. A loop stays on the scalar VM if its body assigns a variable declared outside the loop, leaves the loop with `break` or `return`, or contains a `for` whose bounds are not constants at most 64 apart.
 - Recursion is forbidden (detected from the call graph at compile time). Limits: call depth 32, 64 functions, 64 local variables per function.
 - Errors (compile time and runtime) go to stderr as `file:line:column: message`. Only that effect stops; the wallpaper and the other effects continue.
 
@@ -240,12 +241,12 @@ fn frame(t, w, h) {
 
 ### 6.3 Time and timers
 
-- A calloop timer runs at 1/fps. The frame number n is incremented and `t = n / fps`.
+- One calloop timer at 15 Hz serves all effects, with `t = n / fps` for the frame number n. It is removed while no effect can draw, so a hidden okibi does not wake up.
 - If it falls behind, frames are skipped to catch up (no backlog).
 - On reload (SIGUSR1), n = 0.
 - Every commit requests `wl_surface.frame`, and the next frame is not drawn until done comes back. While the compositor does not return done for an invisible surface, drawing stops. Hyprland 0.57.2 keeps returning done for a hidden layer itself, but not for its subsurfaces. So both kaze wallpapers and effects are drawn on desync subsurfaces, and both stop behind a full-screen window (they also stop on sway 1.12). When they become visible again, they catch up to the frame for the current time.
 - Repeated layer-shell configures with the same size do not trigger a redraw.
-- For kaze wallpaper programs, a single dedicated calloop timer is registered, and the time of the next frame boundary is scheduled with `TimeoutAction::ToInstant`. The timer is removed when there is no animation.
+- For kaze wallpaper programs, a single dedicated calloop timer is registered, and the time of the next frame boundary is scheduled with `TimeoutAction::ToInstant`. The timer is removed when there is no animation or the wallpaper is hidden.
 
 ## 7. Config
 
@@ -283,6 +284,7 @@ theme = "kumiko-small"     # per-output override (optional)
 | kaze wallpaper program (`examples/flow`, internal 480×270 → output 1920×1080, 30 fps, 300 frames, started from cache) | More power-efficient than awww (less CPU, memory and transfer) | CPU about 0.65% (awww measured about 3.90%), RSS about 7 MB (awww about 133 MB), cache 2.1 MB (awww 75 MB), startup 0.02 s |
 
 - Rough costs: 2 to 3 ns per VM instruction, 50 to 100 ns per call of the builtin fbm2 (3 octaves). At 240×135 = 32,400 pixels, even one fbm2 per pixel is 2 to 3 ms/frame → 3 to 5% of one core at 15 fps.
+- Batched loops (4-core cloud VM, headless sway at 4K, 2026-12-27; compare only the ratios): `examples/kumiko` went from 8.8% to about 1.9% of one core. An effect with `if`, a user function and an inner loop on every pixel went from 30.4% to 6.0%. The two figures come from separate runs. The per-instruction costs in the previous item are for the scalar VM.
 - Measured (release, `okibi render examples/kumiko --effect lantern --size 240x135 --time`): 3.7 ms/frame. CPU in run is about 6%, slightly over the 5% target. The main costs are the Rust implementation of fbm2 and the VM's interpretation.
 - kaze wallpaper measurements (on the same 1920×1080 output, compared with awww playing a 30 fps animated WebP (2560×1600)): okibi (`examples/flow`) used 6 ticks in 9.16 s (about 0.65%, 307 commits / 0 skips); awww used 39 ticks in 10.01 s (about 3.90%). okibi's cache is 2.1 MB (awww 75 MB) and its RSS about 7 MB (awww about 133 MB).
 - The first preparation of a kaze wallpaper (`examples/flow`, 300 frames) takes 0.36 s; after that it starts from the cache in 0.02 s. It draws at the internal resolution and scales up with the viewporter, so there is no per-frame scaling to full resolution.

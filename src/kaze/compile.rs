@@ -211,6 +211,7 @@ fn compile_ast(ast: ProgramAst, ctx: &Ctx) -> Result<Compiled, CErr> {
         let code = compile_function(f, &fn_indices, &arities, &consts_env, ctx)?;
         functions.push(code);
     }
+    batch::find_loops(&mut functions);
     Ok(Compiled { functions, entry })
 }
 
@@ -357,7 +358,7 @@ fn compile_function(
         // Loops are always closed by the compiler; this is just a safety net.
         return Err(CErr { line: loc.line, col: loc.col, message: "internal loop scope error".into() });
     }
-    Ok(Function { name: f.name.clone(), arity: f.params.len(), nlocals: c.next_slot, code: c.code })
+    Ok(Function { name: f.name.clone(), arity: f.params.len(), nlocals: c.next_slot, code: c.code, loops: Vec::new() })
 }
 
 impl<'a> FnCompiler<'a> {
@@ -491,9 +492,6 @@ impl<'a> FnCompiler<'a> {
                 self.scopes.pop();
                 let inc = self.code.len();
                 self.emit(Op::IncJumpIfLt { slot: var_slot, end_slot, target: loop_start }, *loc);
-                if batch::is_batchable(&self.code, loop_start, inc, var_slot) {
-                    self.code[loop_start].op = Op::LoopStart { slot: var_slot, end_slot, inc };
-                }
                 let after = self.code.len();
                 self.patch(jf, after);
                 let lo = self.loops.pop().unwrap();

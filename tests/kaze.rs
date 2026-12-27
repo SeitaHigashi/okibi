@@ -1,6 +1,6 @@
 use okibi::canvas::Canvas;
 use okibi::kaze::builtins::Texture;
-use okibi::kaze::{fbm2, hash1, hash2, noise1, noise2, Program};
+use okibi::kaze::{fbm2, hash1, hash2, noise1, noise2, Op, Program};
 use okibi::pack::Fit;
 use okibi::wallpaper::{render as render_wall, Wallpaper};
 
@@ -286,7 +286,38 @@ fn depth_limit() {
     assert!(e.message.contains("depth"));
 }
 
-/// `if 0 {}` keeps a loop on the scalar VM, which serves as the reference.
+const HELPERS: &str = "
+fn glow(v) {
+    if v > 6 { return 0.2 }
+    v = v * 0.1
+    let s = sin(v)
+    return s * s + sq(v)
+}
+fn sq(v) { return v * v }
+fn pick(a, b) {
+    var best = 0
+    for i in 0..4 {
+        if hash2(a + i, b) > 0.6 { return i }
+        best = max(best, sq(hash1(b + i)))
+    }
+    return best
+}
+fn dot(x, y) {
+    if x % 3 == 0 { return }
+    plot(x, y, 0.3, x / 150, 1, 0.5)
+}";
+
+/// The same program without batches, as the reference.
+fn scalar(p: &Program) -> Program {
+    let mut p = p.clone();
+    for instr in p.functions.iter_mut().flat_map(|f| &mut f.code) {
+        if let Op::LoopStart { slot, .. } = instr.op {
+            instr.op = Op::Load(slot);
+        }
+    }
+    p
+}
+
 #[test]
 fn batched_loops_match_the_scalar_vm() {
     let tex = Texture::from_rgba(2, 2, (0..16).map(|i| i * 16).collect());
@@ -297,26 +328,52 @@ fn batched_loops_match_the_scalar_vm() {
         "plot(x, y, 1, 1, 1, fbm2(x * 3000000, y, 8))",
         "plot(x, y, 1, 1, 1, fbm2(x / (x - 40), y, 3))",
         "plot(x, y, 1, 1, 1, fbm2(x * 0.1, y * 0.1, x / 20))",
+        "plot(x, y, 1, 1, 1, fbm2(x * 0.1, y * 0.1, 1 / 0))",
         "plot(x % 50, y, x / w, y / h, 1, 0.4)",
         "plot(x, y, bg_r(x, y), bg_g(x, y), tex_b(\"g\", x / w, y / h), 0.8)",
-        "last = sin(x) * param(\"p\") - (x < 70) + !(x % 3)\n plot(x, y, last, 0.2, tex_w(\"g\") / 4, 0.9)",
+        "let v = sin(x) * param(\"p\") - (x < 70) + !(x % 3)\n plot(x, y, v, 0.2, tex_w(\"g\") / 4, 0.9)",
         "disc(x, y, 1.5, 0.2, noise1(x), hash2(x, y), 0.3)",
+        "if x > 40 && y < 5 || x % 7 == 0 {\n plot(x, y, 1, 0, 0, 0.5)\n } else {\n if x < 20 { continue }\n plot(x, y, 0, 1, 0, 0.5)\n }",
+        "let v = 1 + (x > 9 && y > 2) * 2 + pick(x, y)\n plot(x, y, v / 8, pick(y, x), glow(x * 0.1), 0.7)",
+        "var n = 0\n for i in 0..5 {\n if i > x % 4 { break }\n n = n + noise1(x + i) * i\n }\n plot(x, y, n, 0, 1, 0.6)",
+        "var z = x / 90\n var i = 0\n while i < 30 && z < 2 {\n z = z * z + 0.3\n i = i + 1\n }\n plot(x, y, i / 30, z, 0, 1)",
+        "plot(x + 1, y, 1, 0, 0, 0.5)\n for i in 0..3 {\n plot(x + i * 2, y, 0, 1, i / 3, 0.4)\n }",
+        "dot(x, y)\n dot(x + 2, y)",
+        // The bounds of the inner loop vary, so only that loop runs in batches.
+        "for i in 0..x / 6 {\n plot(x + i, y, i / 12, 0, 1, 0.1)\n }",
+        "if x == 90 { break }\n plot(x, y, 1, 1, 0, 1)",
         // Values carried between iterations and several drawing calls stay scalar.
         "last = last * 0.9 + 0.01\n plot(x, y, 1, 1, 1, last)",
         "plot(x + 1, y, 1, 0, 0, 0.5)\n plot(x, y, 0, 1, 0, 0.5)",
     ];
     for body in bodies {
         for range in ["0..w", "0.3..w - 0.2", "3..7", "-5..200"] {
-            let run = |guard: &str, max_steps: u64| {
-                let src = format!(
-                    "fn frame(t, w, h) {{\n var last = 0\n for y in 0..h {{\n for x in {range} {{\n {body}\n {guard} }}\n \
-                     plot(0, y, last, 0, 0, 0.5)\n }}\n}}"
-                );
-                let p = compile_res(&src, &["g".into()], &["p".into()]);
-                p.run_frame(150, 9, 0.4, Some(&bg), std::slice::from_ref(&tex), &[0.7], max_steps).map(|c| c.data)
+            let src = format!(
+                "{HELPERS}\nfn frame(t, w, h) {{\n var last = 0\n for y in 0..h {{\n for x in {range} {{\n {body}\n }}\n \
+                 plot(0, y, last, 0, 0, 0.5)\n }}\n}}"
+            );
+            let p = compile_res(&src, &["g".into()], &["p".into()]);
+            let refused = body.contains("last = last") || body.contains("{ break }\n plot");
+            assert!(refused || !p.functions[p.entry].loops.is_empty(), "{body} over {range}");
+            let reference = scalar(&p);
+            let run = |p: &Program, max_steps| {
+                let tex = std::slice::from_ref(&tex);
+                p.run_frame(150, 9, 0.4, Some(&bg), tex, &[0.7], max_steps).map(|c| c.data).map_err(|e| e.to_string())
             };
-            let same = run("", 1_000_000).unwrap() == run("if 0 { }", 1_000_000).unwrap();
+            let same = run(&p, 1_000_000).unwrap() == run(&reference, 1_000_000).unwrap();
             assert!(same, "{body} over {range}");
+            // The smallest budget that is enough, and the error just below it.
+            let (mut low, mut high) = (0, 1_000_000);
+            while high - low > 1 {
+                let mid = (low + high) / 2;
+                if run(&reference, mid).is_ok() {
+                    high = mid
+                } else {
+                    low = mid
+                }
+            }
+            assert!(run(&p, high).is_ok(), "{body} over {range}");
+            assert_eq!(run(&p, low), run(&reference, low), "{body} over {range}");
         }
     }
 }
